@@ -30,10 +30,21 @@ void main() {
         jsonDecode(rawJson) as Map<String, Object?>,
       );
 
-      final dataSource = RemoteExerciseDataSource.baseUrl(
-        Uri.parse(config.baseUrl),
-        cacheDir: Directory(config.cacheDir),
-      );
+      final baseUri = Uri.parse(config.baseUrl);
+      final ExerciseDataSource dataSource;
+      switch (baseUri.scheme) {
+        case 'http' || 'https':
+          dataSource = RemoteExerciseDataSource.baseUrl(
+            baseUri,
+            cacheDir: Directory(config.cacheDir),
+          );
+        case 'file':
+          dataSource = FileExerciseDataSource(Directory.fromUri(baseUri));
+        default:
+          throw FormatException(
+            'Unsupported --base-url scheme "${baseUri.scheme}"; expected http, https, or file.',
+          );
+      }
 
       final EvalSweepResult result;
       try {

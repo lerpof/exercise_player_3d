@@ -22,6 +22,7 @@ import '../test_helpers.dart';
   List<String> propJoints = const [],
   List<String> rigidNames = const [],
   List<List<Object>>? parts,
+  List<List<Object>>? pieces,
   List<List<double>>? bounds,
 }) {
   // 3 vertices: v0=(0,0,0) bone 0, v1=(scale,0,0) bone 0, v2=(0,scale,0) bone 1.
@@ -158,6 +159,7 @@ import '../test_helpers.dart';
       if (propJoints.isNotEmpty) 'propJoints': propJoints,
       if (rigidNames.isNotEmpty) 'rigid': rigidNames,
       if (parts != null) 'parts': parts,
+      if (pieces != null) 'pieces': pieces,
       'layout': clipLayout,
     },
     payload: clipBuilder.toBytes(),
@@ -622,6 +624,123 @@ void main() {
       );
       expect(holdRes.anomalies.single.kind, AnomalyKind.equipmentAnomaly);
       expect(holdRes.anomalies.single.frame, 1);
+
+      // 5. Stationary piece with non-unit quaternion rotation.
+      final badPieceSetup = _buildTestSkin(
+        triangleScale: 0.1,
+        depthFrames: [0.0, 1.0],
+        pieces: [
+          ['bench', 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ],
+      );
+      final pieceRes = validator.validate(
+        badPieceSetup.skin,
+        exerciseId: 'eq-piece',
+        sex: 'male',
+      );
+      expect(pieceRes.anomalies.single.kind, AnomalyKind.equipmentAnomaly);
+      expect(pieceRes.anomalies.single.frame, 0);
+
+      // 6. Fixed procedural part outside bounds.
+      final badFixedPartSetup = _buildTestSkin(
+        triangleScale: 0.1,
+        depthFrames: [0.0, 1.0],
+        parts: [
+          [0, 0.04, 0.04, 0xFF0000, 0.0, 0.0, 0.0, 0.0, 7.0, 0.0],
+        ],
+      );
+      final fixedPartRes = validator.validate(
+        badFixedPartSetup.skin,
+        exerciseId: 'eq-fixed-part',
+        sex: 'male',
+      );
+      expect(fixedPartRes.anomalies.single.kind, AnomalyKind.equipmentAnomaly);
+      expect(fixedPartRes.anomalies.single.frame, 0);
+    });
+
+    test(
+        'nonFinite outranks higher numeric edgeStretch in worstFrame and EvalReport',
+        () {
+      // Frame 1 stretches edge (v0, v2) from 0.1m to 1.1m (ratio=11x error).
+      // Frame 2 introduces a NaN vertex (nonFinite error, metric=1).
+      final setup = _buildTestSkin(
+        triangleScale: 0.1,
+        depthFrames: [0.0, 0.5, 1.0],
+        goodJointTranslations: [
+          [0, 0, 0, 0, 0, 0],
+          [0, 0, 0, 0, 1.0, 0],
+          [0, 0, 0, double.nan, 1.0, 0],
+        ],
+      );
+
+      const validator = AnimationValidator();
+      final nonFiniteClip = validator.validate(
+        setup.skin,
+        exerciseId: 'nan-clip',
+        sex: 'male',
+      );
+      expect(nonFiniteClip.modes['good']!.worstFrame, 2);
+      expect(nonFiniteClip.worstFrame, 2);
+      expect(nonFiniteClip.anomalies.first.kind, AnomalyKind.nonFinite);
+      expect(
+        nonFiniteClip.anomalies.any((a) => a.kind == AnomalyKind.edgeStretch),
+        isTrue,
+      );
+
+      final stretchClip = ClipAuditResult(
+        exerciseId: 'stretch-clip',
+        sex: 'male',
+        rigName: 'body-grip-male',
+        frameCount: 3,
+        modes: {
+          'good': ModeAuditResult(
+            mode: 'good',
+            framesEvaluated: 3,
+            anomalies: const [
+              AnimationAnomaly(
+                kind: AnomalyKind.edgeStretch,
+                severity: AnomalySeverity.error,
+                mode: 'good',
+                frame: 1,
+                metric: 8,
+                threshold: 4,
+                detail: 'edge(0,2) ratio=8.00x',
+              ),
+            ],
+          ),
+        },
+      );
+      // Normalized score: 1.35 / 0.45 = 3.0 > stretchClip's 8.0 / 4.0 = 2.0.
+      final jumpClip = ClipAuditResult(
+        exerciseId: 'jump-clip',
+        sex: 'male',
+        rigName: 'body-grip-male',
+        frameCount: 3,
+        modes: {
+          'good': ModeAuditResult(
+            mode: 'good',
+            framesEvaluated: 3,
+            anomalies: const [
+              AnimationAnomaly(
+                kind: AnomalyKind.frameJump,
+                severity: AnomalySeverity.error,
+                mode: 'good',
+                frame: 1,
+                metric: 1.35,
+                threshold: 0.45,
+                detail: 'vertex[0] jumped 1.350m',
+              ),
+            ],
+          ),
+        },
+      );
+
+      final report =
+          EvalReport(results: [stretchClip, jumpClip, nonFiniteClip]);
+      expect(
+        report.results.map((r) => r.exerciseId).toList(),
+        ['nan-clip', 'jump-clip', 'stretch-clip'],
+      );
     });
   });
 

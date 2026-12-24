@@ -23,7 +23,7 @@ fvm dart run tool/eval.dart --all --frame-stride 2 --fail-on-warning
 ## Options
 
 - `--all`: Sweep all exercises listed in `catalog.json`.
-- `--rig-sample`: Sweep one representative clip per unique `ClipHeader.rig` name.
+- `--rig-sample`: Sweep one representative clip per unique `ClipHeader.rig` name (on a cold cache, inspects clip headers to discover unique rigs; clips are cached under `data/` thereafter).
 - `--exercise <id[,id...]>`: Sweep specific exercise IDs (repeatable or comma-separated).
 - `--sex <male|female|both>`: Sex filter (default: `both`).
 - `--modes <good|all>`: Validate `'good'` only or `'good'` plus all mistake modes (default: `all`).

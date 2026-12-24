@@ -51,6 +51,47 @@ Future<Uint8List> _buildGrayscalePng(int colorValue) async {
   }
 }
 
+({int totalPixels, int nonBgPixels, int brightPixels, int midtonePixels})
+    _regionLuminanceStats({
+  required Uint8List rgba,
+  required int width,
+  required int x0,
+  required int y0,
+  required int x1,
+  required int y1,
+  required int bgR,
+  required int bgG,
+  required int bgB,
+}) {
+  var nonBg = 0;
+  var bright = 0;
+  var midtone = 0;
+  for (var y = y0; y < y1; y++) {
+    for (var x = x0; x < x1; x++) {
+      final i = (y * width + x) * 4;
+      final r = rgba[i];
+      final g = rgba[i + 1];
+      final b = rgba[i + 2];
+      final diffBg = (r - bgR).abs() + (g - bgG).abs() + (b - bgB).abs();
+      if (diffBg > 24) {
+        nonBg++;
+        final lum = (r * 299 + g * 587 + b * 114) ~/ 1000;
+        if (lum >= 180) {
+          bright++;
+        } else {
+          midtone++;
+        }
+      }
+    }
+  }
+  return (
+    totalPixels: (x1 - x0) * (y1 - y0),
+    nonBgPixels: nonBg,
+    brightPixels: bright,
+    midtonePixels: midtone,
+  );
+}
+
 ExerciseSceneAssets _buildSyntheticAssets({
   bool includeEquipment = true,
   bool includeMistakeFlare = false,
@@ -288,6 +329,47 @@ void main() {
         expect(decoded.height, equals(expected.height));
         expect(decoded.width, equals(320));
         expect(decoded.height, equals(480));
+
+        // Tile 0 caption bar (0..160, 0..20) should render real anti-aliased glyphs,
+        // not a blank bar or solid Ahem white blocks covering the whole text rect.
+        final captionStats = _regionLuminanceStats(
+          rgba: decoded.rgba,
+          width: decoded.width,
+          x0: 0,
+          y0: 0,
+          x1: 160,
+          y1: 20,
+          bgR: 0x1E,
+          bgG: 0x24,
+          bgB: 0x30,
+        );
+        expect(captionStats.brightPixels, greaterThan(5));
+        expect(captionStats.midtonePixels, greaterThan(15));
+        expect(
+          captionStats.brightPixels / captionStats.totalPixels,
+          lessThan(0.35),
+        );
+
+        // Bottom-right ANOMALY SUMMARY panel (160..320, 320..480) must be non-blank
+        // with anti-aliased glyph contrast.
+        final panelStats = _regionLuminanceStats(
+          rgba: decoded.rgba,
+          width: decoded.width,
+          x0: 160,
+          y0: 320,
+          x1: 320,
+          y1: 480,
+          bgR: 0x1A,
+          bgG: 0x1D,
+          bgB: 0x26,
+        );
+        expect(panelStats.nonBgPixels, greaterThan(50));
+        expect(panelStats.brightPixels, greaterThan(20));
+        expect(panelStats.midtonePixels, greaterThan(40));
+        expect(
+          panelStats.brightPixels / panelStats.totalPixels,
+          lessThan(0.35),
+        );
       },
     );
 

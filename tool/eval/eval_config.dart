@@ -91,7 +91,6 @@ class EvalConfig {
       outDir: json['outDir'] as String? ?? defaultOutDir,
       frameStride: frameStride,
       failOnWarning: json['failOnWarning'] as bool? ?? false,
-      showHelp: json['showHelp'] as bool? ?? false,
     );
   }
 
@@ -343,7 +342,6 @@ Examples:
         'outDir': outDir,
         'frameStride': frameStride,
         'failOnWarning': failOnWarning,
-        'showHelp': showHelp,
       };
 
   static T _parseEnum<T extends Enum>(

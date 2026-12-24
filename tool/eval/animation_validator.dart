@@ -224,18 +224,9 @@ class ModeAuditResult {
     required this.framesEvaluated,
     required List<AnimationAnomaly> anomalies,
   }) : anomalies = List<AnimationAnomaly>.unmodifiable(anomalies) {
-    AnomalySeverity? worstSev;
-    int? worstFr;
-    AnimationAnomaly? best;
-    for (final a in this.anomalies) {
-      if (best == null || _isWorseAnomaly(a, best)) {
-        best = a;
-        worstSev = a.severity;
-        worstFr = a.frame;
-      }
-    }
-    worstSeverity = worstSev;
-    worstFrame = worstFr;
+    final best = _findWorstAnomaly(this.anomalies);
+    worstSeverity = best?.severity;
+    worstFrame = best?.frame;
   }
 
   /// Restores a [ModeAuditResult] from a JSON map.
@@ -301,20 +292,12 @@ class ClipAuditResult {
     required Map<String, ModeAuditResult> modes,
     this.loadError,
   }) : modes = Map<String, ModeAuditResult>.unmodifiable(modes) {
-    AnomalySeverity? worstSev;
-    int? worstFr;
-    AnimationAnomaly? best;
-    for (final modeResult in this.modes.values) {
-      for (final a in modeResult.anomalies) {
-        if (best == null || _isWorseAnomaly(a, best)) {
-          best = a;
-          worstSev = a.severity;
-          worstFr = a.frame;
-        }
-      }
-    }
-    worstSeverity = loadError != null ? AnomalySeverity.error : worstSev;
-    worstFrame = worstFr;
+    final best = _findWorstAnomaly(
+      this.modes.values.expand((modeResult) => modeResult.anomalies),
+    );
+    worstAnomaly = best;
+    worstSeverity = loadError != null ? AnomalySeverity.error : best?.severity;
+    worstFrame = best?.frame;
   }
 
   /// Restores a [ClipAuditResult] from a JSON map.
@@ -355,6 +338,9 @@ class ClipAuditResult {
   /// Highest severity across all audited modes (or `error` when [loadError] is set).
   late final AnomalySeverity? worstSeverity;
 
+  /// Worst anomaly across all audited modes, or `null` if clean or load-failed.
+  late final AnimationAnomaly? worstAnomaly;
+
   /// Frame index of the worst anomaly across all audited modes, or `null`.
   late final int? worstFrame;
 
@@ -373,9 +359,7 @@ class ClipAuditResult {
   List<AnimationAnomaly> get anomalies {
     final all = <AnimationAnomaly>[
       for (final m in modes.values) ...m.anomalies,
-    ]..sort(
-        (a, b) => _isWorseAnomaly(a, b) ? -1 : (_isWorseAnomaly(b, a) ? 1 : 0),
-      );
+    ]..sort(compareAnomalies);
     return all;
   }
 
@@ -415,28 +399,23 @@ class AnimationValidator {
   /// Thresholds governing warning and error classification.
   final ValidationThresholds thresholds;
 
-  /// Validates [skin] across `'good'` and optionally mistake modes.
+  /// Validates [skin] across `'good'` and optionally all mistake modes.
   ///
-  /// When [modes] is non-null, only those mode names are audited. Otherwise,
-  /// `'good'` and (when [includeMistakes] is `true`) all `skin.modes` are audited.
   /// Evaluates every [frameStride]-th frame (default `1`, must be `>= 1`).
   ClipAuditResult validate(
     SkinningEngine skin, {
     String exerciseId = 'unknown',
     String sex = 'unknown',
     bool includeMistakes = true,
-    List<String>? modes,
     int frameStride = 1,
   }) {
     if (frameStride < 1) {
       throw ArgumentError.value(frameStride, 'frameStride', 'must be >= 1');
     }
 
-    final auditedModes = _resolveModes(
-      skin,
-      includeMistakes: includeMistakes,
-      modes: modes,
-    );
+    final auditedModes = includeMistakes
+        ? <String>{'good', ...skin.modes}.toList()
+        : const <String>['good'];
 
     final precomputed = _PrecomputedMesh.fromSkin(
       skin,
@@ -468,20 +447,6 @@ class AnimationValidator {
       frameCount: skin.frames,
       modes: modeResults,
     );
-  }
-
-  List<String> _resolveModes(
-    SkinningEngine skin, {
-    required bool includeMistakes,
-    required List<String>? modes,
-  }) {
-    if (modes != null) {
-      return <String>{...modes}.toList();
-    }
-    if (!includeMistakes) {
-      return const <String>['good'];
-    }
-    return <String>{'good', ...skin.modes}.toList();
   }
 
   ModeAuditResult _validateMode({
@@ -550,9 +515,7 @@ class AnimationValidator {
       for (final kind in AnomalyKind.values)
         if (acc[kind]?.worst != null)
           acc[kind]!.worst!.copyWith(affectedCount: acc[kind]!.affectedCount),
-    ]..sort(
-        (a, b) => _isWorseAnomaly(a, b) ? -1 : (_isWorseAnomaly(b, a) ? 1 : 0),
-      );
+    ]..sort(compareAnomalies);
 
     return ModeAuditResult(
       mode: mode,
@@ -584,17 +547,11 @@ class AnimationValidator {
 
       final pointFinite = px.isFinite && py.isFinite && pz.isFinite;
       if (!pointFinite) {
-        _record(
+        _recordNonFinite(
           acc,
-          AnimationAnomaly(
-            kind: AnomalyKind.nonFinite,
-            severity: AnomalySeverity.error,
-            mode: mode,
-            frame: frame,
-            metric: 1,
-            threshold: 0,
-            detail: 'vertex[$v] position ($px, $py, $pz)',
-          ),
+          mode,
+          frame,
+          'vertex[$v] position ($px, $py, $pz)',
         );
       } else {
         if (hasPrev) {
@@ -674,17 +631,11 @@ class AnimationValidator {
       final ny = normals[p3 + 1];
       final nz = normals[p3 + 2];
       if (!nx.isFinite || !ny.isFinite || !nz.isFinite) {
-        _record(
+        _recordNonFinite(
           acc,
-          AnimationAnomaly(
-            kind: AnomalyKind.nonFinite,
-            severity: AnomalySeverity.error,
-            mode: mode,
-            frame: frame,
-            metric: 1,
-            threshold: 0,
-            detail: 'vertex[$v] normal ($nx, $ny, $nz)',
-          ),
+          mode,
+          frame,
+          'vertex[$v] normal ($nx, $ny, $nz)',
         );
       } else if (v < referencedVertices.length && referencedVertices[v] == 1) {
         final len = math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -806,36 +757,21 @@ class AnimationValidator {
     // 1. Free bar prop (prop set without propJoints).
     if (header.prop != null && skin.propJoints.isEmpty) {
       final bar = skin.bar;
-      if (!bar.x.isFinite || !bar.y.isFinite || !bar.z.isFinite) {
-        _record(
+      if (!_isVectorFinite(bar)) {
+        _recordNonFinite(
           acc,
-          AnimationAnomaly(
-            kind: AnomalyKind.nonFinite,
-            severity: AnomalySeverity.error,
-            mode: mode,
-            frame: frame,
-            metric: 1,
-            threshold: 0,
-            detail: 'bar(${bar.x}, ${bar.y}, ${bar.z})',
-          ),
+          mode,
+          frame,
+          'bar(${bar.x}, ${bar.y}, ${bar.z})',
         );
       } else if (bounds != null) {
-        final overflow = _boundsOverflow(bar.x, bar.y, bar.z, bounds);
-        if (overflow > thresholds.equipmentBoundsMarginMeters) {
-          _record(
-            acc,
-            AnimationAnomaly(
-              kind: AnomalyKind.equipmentAnomaly,
-              severity: AnomalySeverity.error,
-              mode: mode,
-              frame: frame,
-              metric: overflow,
-              threshold: thresholds.equipmentBoundsMarginMeters,
-              detail:
-                  'bar[${header.prop}] outside bounds by ${overflow.toStringAsFixed(3)}m',
-            ),
-          );
-        }
+        _checkEquipmentBounds(
+          acc,
+          mode,
+          frame,
+          _boundsOverflow(bar.x, bar.y, bar.z, bounds),
+          'bar[${header.prop}]',
+        );
       }
     }
 
@@ -843,62 +779,30 @@ class AnimationValidator {
     if (header.prop != null && skin.propJoints.isNotEmpty) {
       for (final jointIdx in skin.propJoints) {
         skin.hold(jointIdx, holdPos, holdRot);
-        final finite = holdPos.x.isFinite &&
-            holdPos.y.isFinite &&
-            holdPos.z.isFinite &&
-            holdRot.x.isFinite &&
-            holdRot.y.isFinite &&
-            holdRot.z.isFinite &&
-            holdRot.w.isFinite;
-        if (!finite) {
-          _record(
+        if (!_isVectorFinite(holdPos) || !_isQuaternionFinite(holdRot)) {
+          _recordNonFinite(
             acc,
-            AnimationAnomaly(
-              kind: AnomalyKind.nonFinite,
-              severity: AnomalySeverity.error,
-              mode: mode,
-              frame: frame,
-              metric: 1,
-              threshold: 0,
-              detail: 'propJoint[$jointIdx] non-finite transform',
-            ),
+            mode,
+            frame,
+            'propJoint[$jointIdx] non-finite transform',
           );
           continue;
         }
-        final qDev = (holdRot.length - 1.0).abs();
-        if (qDev > thresholds.quaternionNormTolerance) {
-          _record(
-            acc,
-            AnimationAnomaly(
-              kind: AnomalyKind.equipmentAnomaly,
-              severity: AnomalySeverity.error,
-              mode: mode,
-              frame: frame,
-              metric: qDev,
-              threshold: thresholds.quaternionNormTolerance,
-              detail:
-                  'propJoint[$jointIdx] quaternion norm dev ${qDev.toStringAsFixed(4)}',
-            ),
-          );
-        }
+        _checkQuaternionNorm(
+          acc,
+          mode,
+          frame,
+          holdRot.length,
+          'propJoint[$jointIdx]',
+        );
         if (bounds != null) {
-          final overflow =
-              _boundsOverflow(holdPos.x, holdPos.y, holdPos.z, bounds);
-          if (overflow > thresholds.equipmentBoundsMarginMeters) {
-            _record(
-              acc,
-              AnimationAnomaly(
-                kind: AnomalyKind.equipmentAnomaly,
-                severity: AnomalySeverity.error,
-                mode: mode,
-                frame: frame,
-                metric: overflow,
-                threshold: thresholds.equipmentBoundsMarginMeters,
-                detail:
-                    'propJoint[$jointIdx] outside bounds by ${overflow.toStringAsFixed(3)}m',
-              ),
-            );
-          }
+          _checkEquipmentBounds(
+            acc,
+            mode,
+            frame,
+            _boundsOverflow(holdPos.x, holdPos.y, holdPos.z, bounds),
+            'propJoint[$jointIdx]',
+          );
         }
       }
     }
@@ -920,18 +824,7 @@ class AnimationValidator {
           !x1.isFinite ||
           !y1.isFinite ||
           !z1.isFinite) {
-        _record(
-          acc,
-          AnimationAnomaly(
-            kind: AnomalyKind.nonFinite,
-            severity: AnomalySeverity.error,
-            mode: mode,
-            frame: frame,
-            metric: 1,
-            threshold: 0,
-            detail: 'part[$i] non-finite endpoints',
-          ),
-        );
+        _recordNonFinite(acc, mode, frame, 'part[$i] non-finite endpoints');
         continue;
       }
       final dx = x1 - x0;
@@ -940,24 +833,11 @@ class AnimationValidator {
       final len = math.sqrt(dx * dx + dy * dy + dz * dz);
       // Matches EquipmentTransform.stretchBetween visibility threshold.
       if (len > 1e-4 && bounds != null) {
-        final o0 = _boundsOverflow(x0, y0, z0, bounds);
-        final o1 = _boundsOverflow(x1, y1, z1, bounds);
-        final overflow = math.max(o0, o1);
-        if (overflow > thresholds.equipmentBoundsMarginMeters) {
-          _record(
-            acc,
-            AnimationAnomaly(
-              kind: AnomalyKind.equipmentAnomaly,
-              severity: AnomalySeverity.error,
-              mode: mode,
-              frame: frame,
-              metric: overflow,
-              threshold: thresholds.equipmentBoundsMarginMeters,
-              detail:
-                  'part[$i] endpoint outside bounds by ${overflow.toStringAsFixed(3)}m',
-            ),
-          );
-        }
+        final overflow = math.max(
+          _boundsOverflow(x0, y0, z0, bounds),
+          _boundsOverflow(x1, y1, z1, bounds),
+        );
+        _checkEquipmentBounds(acc, mode, frame, overflow, 'part[$i] endpoint');
       }
     }
 
@@ -982,106 +862,168 @@ class AnimationValidator {
           !qy.isFinite ||
           !qz.isFinite ||
           !qw.isFinite) {
-        _record(
+        _recordNonFinite(
           acc,
-          AnimationAnomaly(
-            kind: AnomalyKind.nonFinite,
-            severity: AnomalySeverity.error,
-            mode: mode,
-            frame: frame,
-            metric: 1,
-            threshold: 0,
-            detail: 'rigid[$name] non-finite transform',
-          ),
+          mode,
+          frame,
+          'rigid[$name] non-finite transform',
         );
         continue;
       }
 
       final qNorm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
-      final qDev = (qNorm - 1.0).abs();
-      if (qDev > thresholds.quaternionNormTolerance) {
-        _record(
-          acc,
-          AnimationAnomaly(
-            kind: AnomalyKind.equipmentAnomaly,
-            severity: AnomalySeverity.error,
-            mode: mode,
-            frame: frame,
-            metric: qDev,
-            threshold: thresholds.quaternionNormTolerance,
-            detail:
-                'rigid[$name] quaternion norm=${qNorm.toStringAsFixed(4)} (dev ${qDev.toStringAsFixed(4)})',
-          ),
-        );
-      }
-
+      _checkQuaternionNorm(acc, mode, frame, qNorm, 'rigid[$name]');
       if (bounds != null) {
-        final overflow = _boundsOverflow(px, py, pz, bounds);
-        if (overflow > thresholds.equipmentBoundsMarginMeters) {
-          _record(
-            acc,
-            AnimationAnomaly(
-              kind: AnomalyKind.equipmentAnomaly,
-              severity: AnomalySeverity.error,
-              mode: mode,
-              frame: frame,
-              metric: overflow,
-              threshold: thresholds.equipmentBoundsMarginMeters,
-              detail:
-                  'rigid[$name] outside bounds by ${overflow.toStringAsFixed(3)}m',
-            ),
-          );
-        }
+        _checkEquipmentBounds(
+          acc,
+          mode,
+          frame,
+          _boundsOverflow(px, py, pz, bounds),
+          'rigid[$name]',
+        );
       }
     }
 
-    // 5. Stationary pieces (validate once on first frame).
+    // 5. Stationary pieces and fixed parts (validate once on first frame).
     if (frame == 0 && header.pieces.isNotEmpty) {
       for (final piece in header.pieces) {
         final p = piece.position;
         final r = piece.rotation;
-        if (!p.x.isFinite ||
-            !p.y.isFinite ||
-            !p.z.isFinite ||
-            !r.x.isFinite ||
-            !r.y.isFinite ||
-            !r.z.isFinite ||
-            !r.w.isFinite) {
-          _record(
+        if (!_isVectorFinite(p) || !_isQuaternionFinite(r)) {
+          _recordNonFinite(
             acc,
-            AnimationAnomaly(
-              kind: AnomalyKind.nonFinite,
-              severity: AnomalySeverity.error,
-              mode: mode,
-              frame: frame,
-              metric: 1,
-              threshold: 0,
-              detail: 'piece[${piece.name}] non-finite transform',
-            ),
+            mode,
+            frame,
+            'piece[${piece.name}] non-finite transform',
+          );
+          continue;
+        }
+        _checkQuaternionNorm(
+          acc,
+          mode,
+          frame,
+          r.length,
+          'piece[${piece.name}]',
+        );
+        if (bounds != null) {
+          _checkEquipmentBounds(
+            acc,
+            mode,
+            frame,
+            _boundsOverflow(p.x, p.y, p.z, bounds),
+            'piece[${piece.name}]',
+          );
+        }
+      }
+    }
+
+    if (frame == 0 && header.parts.isNotEmpty) {
+      for (var i = 0; i < header.parts.length; i++) {
+        final part = header.parts[i];
+        final start = part.fixedStart;
+        final end = part.fixedEnd;
+        if (start == null && end == null) continue;
+        if ((start != null && !_isVectorFinite(start)) ||
+            (end != null && !_isVectorFinite(end))) {
+          _recordNonFinite(
+            acc,
+            mode,
+            frame,
+            'fixed part[$i] non-finite endpoint',
           );
           continue;
         }
         if (bounds != null) {
-          final overflow = _boundsOverflow(p.x, p.y, p.z, bounds);
-          if (overflow > thresholds.equipmentBoundsMarginMeters) {
-            _record(
-              acc,
-              AnimationAnomaly(
-                kind: AnomalyKind.equipmentAnomaly,
-                severity: AnomalySeverity.error,
-                mode: mode,
-                frame: frame,
-                metric: overflow,
-                threshold: thresholds.equipmentBoundsMarginMeters,
-                detail:
-                    'piece[${piece.name}] outside bounds by ${overflow.toStringAsFixed(3)}m',
-              ),
-            );
-          }
+          final o0 = start != null
+              ? _boundsOverflow(start.x, start.y, start.z, bounds)
+              : 0.0;
+          final o1 =
+              end != null ? _boundsOverflow(end.x, end.y, end.z, bounds) : 0.0;
+          _checkEquipmentBounds(
+            acc,
+            mode,
+            frame,
+            math.max(o0, o1),
+            'fixed part[$i] endpoint',
+          );
         }
       }
     }
   }
+
+  void _checkEquipmentBounds(
+    Map<AnomalyKind, _AnomalyAccumulator> acc,
+    String mode,
+    int frame,
+    double overflow,
+    String label,
+  ) {
+    if (overflow >= thresholds.equipmentBoundsMarginMeters) {
+      _record(
+        acc,
+        AnimationAnomaly(
+          kind: AnomalyKind.equipmentAnomaly,
+          severity: AnomalySeverity.error,
+          mode: mode,
+          frame: frame,
+          metric: overflow,
+          threshold: thresholds.equipmentBoundsMarginMeters,
+          detail: '$label outside bounds by ${overflow.toStringAsFixed(3)}m',
+        ),
+      );
+    }
+  }
+
+  void _checkQuaternionNorm(
+    Map<AnomalyKind, _AnomalyAccumulator> acc,
+    String mode,
+    int frame,
+    double qNorm,
+    String label,
+  ) {
+    final qDev = (qNorm - 1.0).abs();
+    if (qDev >= thresholds.quaternionNormTolerance) {
+      _record(
+        acc,
+        AnimationAnomaly(
+          kind: AnomalyKind.equipmentAnomaly,
+          severity: AnomalySeverity.error,
+          mode: mode,
+          frame: frame,
+          metric: qDev,
+          threshold: thresholds.quaternionNormTolerance,
+          detail:
+              '$label quaternion norm=${qNorm.toStringAsFixed(4)} (dev ${qDev.toStringAsFixed(4)})',
+        ),
+      );
+    }
+  }
+
+  static void _recordNonFinite(
+    Map<AnomalyKind, _AnomalyAccumulator> acc,
+    String mode,
+    int frame,
+    String detail,
+  ) {
+    _record(
+      acc,
+      AnimationAnomaly(
+        kind: AnomalyKind.nonFinite,
+        severity: AnomalySeverity.error,
+        mode: mode,
+        frame: frame,
+        metric: 1,
+        threshold: 0,
+        detail: detail,
+      ),
+    );
+  }
+
+  static bool _isVectorFinite(Vector3 v) =>
+      v.x.isFinite && v.y.isFinite && v.z.isFinite;
+
+  static bool _isQuaternionFinite(Quaternion q) =>
+      q.x.isFinite && q.y.isFinite && q.z.isFinite && q.w.isFinite;
 
   static void _record(
     Map<AnomalyKind, _AnomalyAccumulator> acc,
@@ -1115,9 +1057,40 @@ class AnimationValidator {
   }
 }
 
+/// Compares two anomalies so worse anomalies sort earlier (`< 0`).
+///
+/// Higher [AnomalySeverity] wins, then [AnomalyKind.nonFinite], then higher
+/// normalized ratio (`threshold > 0 ? metric / threshold : metric`), then raw
+/// [AnimationAnomaly.metric].
+int compareAnomalies(AnimationAnomaly a, AnimationAnomaly b) {
+  if (_isWorseAnomaly(a, b)) return -1;
+  if (_isWorseAnomaly(b, a)) return 1;
+  return 0;
+}
+
+AnimationAnomaly? _findWorstAnomaly(Iterable<AnimationAnomaly> anomalies) {
+  AnimationAnomaly? best;
+  for (final a in anomalies) {
+    if (best == null || _isWorseAnomaly(a, best)) {
+      best = a;
+    }
+  }
+  return best;
+}
+
 bool _isWorseAnomaly(AnimationAnomaly a, AnimationAnomaly b) {
   if (a.severity.index != b.severity.index) {
     return a.severity.index > b.severity.index;
+  }
+  final aNonFinite = a.kind == AnomalyKind.nonFinite;
+  final bNonFinite = b.kind == AnomalyKind.nonFinite;
+  if (aNonFinite != bNonFinite) {
+    return aNonFinite;
+  }
+  final aScore = a.threshold > 0 ? a.metric / a.threshold : a.metric;
+  final bScore = b.threshold > 0 ? b.metric / b.threshold : b.metric;
+  if (aScore != bScore) {
+    return aScore > bScore;
   }
   if (a.metric != b.metric) {
     return a.metric > b.metric;

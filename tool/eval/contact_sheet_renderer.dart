@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -10,6 +11,7 @@ import 'package:exercise_player_3d/src/rendering/canvas_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
 import 'package:flutter/painting.dart';
+import 'package:path/path.dart' as p;
 
 /// Layer 2 headless Flutter [Canvas] renderer that composites labeled keyframe
 /// tiles into a PNG contact sheet for visual or multimodal-agent inspection.
@@ -48,6 +50,9 @@ class ContactSheetRenderer {
   static const Color _captionBackground = Color(0xFF1E2430);
   static const Color _anomalyBorderColor = Color(0xFFFF453A);
   static const Color _anomalyBadgeColor = Color(0xFFD92D20);
+  static const String _fontFamilyName = 'EvalSans';
+  static Future<String?>? _loadedFontFamilyFuture;
+  static String? _loadedFontFamily;
 
   /// Width of each keyframe tile in pixels.
   final int tileWidth;
@@ -89,7 +94,6 @@ class ContactSheetRenderer {
     int? highlightFrame,
     String? anomalySummary,
     bool highlightMuscles = true,
-    int selectedMuscle = 0,
   }) async {
     final skin = SkinningEngine(clip: assets.clip, rig: assets.rig);
     if (skin.frames <= 0) {
@@ -97,6 +101,8 @@ class ContactSheetRenderer {
         'Cannot render contact sheet for "$exerciseId" (${sex.key}): clip has 0 frames',
       );
     }
+
+    await _ensureFontLoaded();
 
     final assembler = SceneAssembler(assets: assets, skin: skin);
     final camera = OrbitCamera();
@@ -132,74 +138,81 @@ class ContactSheetRenderer {
       VertexRing? vertexRing;
 
       final recorder = ui.PictureRecorder();
-      final canvas = Canvas(
-        recorder,
-        Rect.fromLTWH(0, 0, dims.width.toDouble(), dims.height.toDouble()),
-      )..drawRect(
+      var recorded = false;
+      final ui.Picture picture;
+      try {
+        final canvas = Canvas(
+          recorder,
           Rect.fromLTWH(0, 0, dims.width.toDouble(), dims.height.toDouble()),
-          Paint()..color = _sheetBackground,
-        );
+        )..drawRect(
+            Rect.fromLTWH(0, 0, dims.width.toDouble(), dims.height.toDouble()),
+            Paint()..color = _sheetBackground,
+          );
 
-      for (var i = 0; i < tiles.length; i++) {
-        final tile = tiles[i];
-        final col = i % columns;
-        final row = i ~/ columns;
-        final dx = col * tileWidth.toDouble();
-        final dy = row * tileHeight.toDouble();
+        for (var i = 0; i < tiles.length; i++) {
+          final tile = tiles[i];
+          final col = i % columns;
+          final row = i ~/ columns;
+          final dx = col * tileWidth.toDouble();
+          final dy = row * tileHeight.toDouble();
 
-        skin.pose(tile.frame, weights: weights);
-        assembler.updateTransforms(skin);
+          skin.pose(tile.frame, weights: weights);
+          assembler.updateTransforms(skin);
 
-        final (:paintWeights, :isMistakeHighlight) = _resolvePaint(
-          skin: skin,
-          mode: mode,
-          exercise: exercise,
-          mistake: mistake,
-          guideRadius: guideRadius,
-          highlightMuscles: highlightMuscles,
-          selectedMuscle: selectedMuscle,
-          getRing: () => vertexRing ??= VertexRing(skin),
-        );
-
-        _drawTile(
-          canvas: canvas,
-          dx: dx,
-          dy: dy,
-          tile: tile,
-          totalFrames: totalFrames,
-          exerciseId: exerciseId,
-          sex: sex,
-          mode: mode,
-          renderer: renderer,
-          scene: RenderSceneData(
+          final (:paintWeights, :isMistakeHighlight) = _resolvePaint(
             skin: skin,
-            camera: camera,
-            equipment: assembler.instances,
-            paintWeights: paintWeights,
-            theme: theme,
-            accent: accent,
-            isMistakeHighlight: isMistakeHighlight,
-            skinImage: skinImage,
-          ),
-          anomalySummary: anomalySummary,
-        );
-      }
+            mode: mode,
+            exercise: exercise,
+            mistake: mistake,
+            guideRadius: guideRadius,
+            highlightMuscles: highlightMuscles,
+            getRing: () => vertexRing ??= VertexRing(skin),
+          );
 
-      if (hasHighlight) {
-        _drawAnomalyPanel(
-          canvas: canvas,
-          dx: tileWidth.toDouble(),
-          dy: 2 * tileHeight.toDouble(),
-          exerciseId: exerciseId,
-          sex: sex,
-          mode: mode,
-          highlightFrame: highlightFrame.clamp(0, totalFrames - 1),
-          totalFrames: totalFrames,
-          anomalySummary: anomalySummary,
-        );
-      }
+          _drawTile(
+            canvas: canvas,
+            dx: dx,
+            dy: dy,
+            tile: tile,
+            totalFrames: totalFrames,
+            exerciseId: exerciseId,
+            sex: sex,
+            mode: mode,
+            renderer: renderer,
+            scene: RenderSceneData(
+              skin: skin,
+              camera: camera,
+              equipment: assembler.instances,
+              paintWeights: paintWeights,
+              theme: theme,
+              accent: accent,
+              isMistakeHighlight: isMistakeHighlight,
+              skinImage: skinImage,
+            ),
+          );
+        }
 
-      final picture = recorder.endRecording();
+        if (hasHighlight) {
+          _drawAnomalyPanel(
+            canvas: canvas,
+            dx: tileWidth.toDouble(),
+            dy: 2 * tileHeight.toDouble(),
+            exerciseId: exerciseId,
+            sex: sex,
+            mode: mode,
+            highlightFrame: highlightFrame.clamp(0, totalFrames - 1),
+            totalFrames: totalFrames,
+            anomalySummary: anomalySummary,
+          );
+        }
+
+        picture = recorder.endRecording();
+        recorded = true;
+      } finally {
+        if (!recorded) {
+          recorder.endRecording().dispose();
+        }
+      }
       final ui.Image image;
       try {
         image = await picture.toImage(dims.width, dims.height);
@@ -236,7 +249,6 @@ class ContactSheetRenderer {
     required String mode,
     required CanvasExerciseRenderer renderer,
     required RenderSceneData scene,
-    String? anomalySummary,
   }) {
     final w = tileWidth.toDouble();
     final h = tileHeight.toDouble();
@@ -254,7 +266,8 @@ class ContactSheetRenderer {
         Paint()
           ..color = tile.isAnomaly ? _anomalyBadgeColor : _captionBackground,
       );
-      final pct = ((tile.frame / totalFrames) * 100).round();
+      final pct =
+          totalFrames <= 1 ? 0 : (tile.frame * 100 / (totalFrames - 1)).round();
       final prefix = tile.isAnomaly ? '[ANOMALY] ' : '';
       final caption =
           '$prefix$exerciseId (${sex.key}) — $mode | frame ${tile.frame}/$totalFrames ($pct%)';
@@ -274,25 +287,6 @@ class ContactSheetRenderer {
       ..translate(0, capH)
       ..clipRect(Offset.zero & sceneSize);
     renderer.render(canvas, sceneSize, scene);
-
-    if (tile.isAnomaly && anomalySummary != null && anomalySummary.isNotEmpty) {
-      final bannerH = math.min<double>(44, sceneSize.height * 0.25);
-      canvas.drawRect(
-        Rect.fromLTWH(0, sceneSize.height - bannerH, w, bannerH),
-        Paint()..color = const Color(0xCC1A0B0B),
-      );
-      _drawText(
-        canvas: canvas,
-        text: anomalySummary,
-        offset: Offset(8, sceneSize.height - bannerH + 6),
-        maxWidth: math.max(1, w - 16),
-        fontSize: 11,
-        fontWeight: FontWeight.w600,
-        color: const Color(0xFFFFDAD6),
-        maxLines: 2,
-        ellipsis: '…',
-      );
-    }
     canvas.restore();
 
     if (tile.isAnomaly) {
@@ -361,13 +355,21 @@ class ContactSheetRenderer {
   }) {
     final builder = ui.ParagraphBuilder(
       ui.ParagraphStyle(
+        fontFamily: _loadedFontFamily,
         fontSize: fontSize,
         fontWeight: fontWeight,
         maxLines: maxLines,
         ellipsis: ellipsis,
       ),
     )
-      ..pushStyle(ui.TextStyle(color: color, fontSize: fontSize))
+      ..pushStyle(
+        ui.TextStyle(
+          color: color,
+          fontFamily: _loadedFontFamily,
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+        ),
+      )
       ..addText(text);
     final paragraph = builder.build()
       ..layout(ui.ParagraphConstraints(width: maxWidth));
@@ -376,6 +378,51 @@ class ContactSheetRenderer {
     } finally {
       paragraph.dispose();
     }
+  }
+
+  static Future<void> _ensureFontLoaded() async {
+    _loadedFontFamily = await (_loadedFontFamilyFuture ??= _loadSystemFont());
+  }
+
+  static Future<String?> _loadSystemFont() async {
+    for (final path in _candidateFontPaths()) {
+      try {
+        final file = File(path);
+        if (!file.existsSync()) continue;
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) continue;
+        await ui.loadFontFromList(bytes, fontFamily: _fontFamilyName);
+        return _fontFamilyName;
+      } on Object {
+        // Fall through to the next candidate font if unavailable or invalid.
+      }
+    }
+    return null;
+  }
+
+  static List<String> _candidateFontPaths() {
+    const relativeRoboto =
+        'bin/cache/artifacts/material_fonts/Roboto-Regular.ttf';
+    final candidates = <String>[
+      p.join(Directory.current.path, '.fvm', 'flutter_sdk', relativeRoboto),
+      if (Platform.environment['FLUTTER_ROOT'] case final root?
+          when root.isNotEmpty)
+        p.join(root, relativeRoboto),
+    ];
+
+    var dir = File(Platform.resolvedExecutable).parent;
+    for (var i = 0; i < 8; i++) {
+      candidates.add(p.join(dir.path, relativeRoboto));
+      final parent = dir.parent;
+      if (parent.path == dir.path) break;
+      dir = parent;
+    }
+
+    candidates.addAll(const <String>[
+      '/System/Library/Fonts/Supplemental/Arial.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    ]);
+    return candidates;
   }
 
   static Future<ui.Image?> _decodeSkinImage(Uint8List skinBytes) async {
@@ -409,7 +456,6 @@ class ContactSheetRenderer {
     required ExerciseMistake? mistake,
     required double? guideRadius,
     required bool highlightMuscles,
-    required int selectedMuscle,
     required VertexRing Function() getRing,
   }) {
     if (!highlightMuscles) {
@@ -443,7 +489,6 @@ class ContactSheetRenderer {
       paintWeights: PaintSolver.paintMuscles(
         skin,
         opacity,
-        selected: selectedMuscle,
       ),
       isMistakeHighlight: false,
     );

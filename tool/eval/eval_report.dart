@@ -57,8 +57,9 @@ class RigAuditSummary {
 
 /// Structured Layer 1 evaluation report (`report.json` and `report.md`).
 class EvalReport {
-  /// Creates an [EvalReport], sorting [results] with errors first, then
-  /// warnings, then worst metric descending.
+  /// Creates an [EvalReport], sorting [results] with errors first (ranking
+  /// `nonFinite` above finite anomalies and normalized ratios descending),
+  /// then warnings, then passes.
   EvalReport({
     required List<ClipAuditResult> results,
     DateTime? generatedAt,
@@ -135,7 +136,8 @@ class EvalReport {
   /// Threshold configuration used for this run.
   final ValidationThresholds thresholds;
 
-  /// Sorted clip results (errors first, then warnings, then worst metric descending).
+  /// Sorted clip results (errors first, `nonFinite` above finite, normalized
+  /// ratio descending).
   final List<ClipAuditResult> results;
 
   /// Total clips included in this report.
@@ -266,9 +268,15 @@ class EvalReport {
     if (rankA != rankB) {
       return rankA.compareTo(rankB);
     }
-    final metricCmp = b.worstMetric.compareTo(a.worstMetric);
-    if (metricCmp != 0) {
-      return metricCmp;
+    final worstA = a.worstAnomaly;
+    final worstB = b.worstAnomaly;
+    if (worstA != null && worstB != null) {
+      final anomalyCmp = compareAnomalies(worstA, worstB);
+      if (anomalyCmp != 0) {
+        return anomalyCmp;
+      }
+    } else if (worstA != worstB) {
+      return worstA != null ? -1 : 1;
     }
     final idCmp = a.exerciseId.compareTo(b.exerciseId);
     if (idCmp != 0) {

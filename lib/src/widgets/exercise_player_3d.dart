@@ -489,7 +489,10 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
           );
     }
 
-    if (_loading || _skin == null || _assets == null || _sceneAssembler == null) {
+    if (_loading ||
+        _skin == null ||
+        _assets == null ||
+        _sceneAssembler == null) {
       return widget.loadingBuilder?.call(context) ??
           ColoredBox(color: widget.theme.middle);
     }

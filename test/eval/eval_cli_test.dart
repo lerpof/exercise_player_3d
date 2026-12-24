@@ -18,13 +18,21 @@ class _TrackingDataSource extends MemoryExerciseDataSource {
     super.clips,
     super.rigs,
     super.skins,
+    this.failRigOnce,
   });
 
   final List<String> loadedRigs = <String>[];
+  String? failRigOnce;
 
   @override
   Future<ExerciseRig> loadRig(String rigName, {String? expectedSha256}) {
     loadedRigs.add(rigName);
+    if (failRigOnce == rigName) {
+      failRigOnce = null;
+      return Future<ExerciseRig>.error(
+        const ExerciseDataException('transient rig load failure'),
+      );
+    }
     return super.loadRig(rigName, expectedSha256: expectedSha256);
   }
 }
@@ -195,7 +203,9 @@ void main() {
         '--fail-on-warning',
       ]);
 
-      final restored = EvalConfig.fromJson(original.toJson());
+      final json = original.toJson();
+      expect(json.containsKey('showHelp'), isFalse);
+      final restored = EvalConfig.fromJson(json);
       expect(restored.selectionMode, original.selectionMode);
       expect(restored.exerciseIds, original.exerciseIds);
       expect(restored.sexFilter, original.sexFilter);
@@ -206,7 +216,7 @@ void main() {
       expect(restored.outDir, original.outDir);
       expect(restored.frameStride, original.frameStride);
       expect(restored.failOnWarning, original.failOnWarning);
-      expect(restored.showHelp, original.showHelp);
+      expect(restored.showHelp, isFalse);
     });
 
     test('rejects invalid flag combinations and values', () {
@@ -524,6 +534,55 @@ void main() {
         unorderedEquals(['ex-1', 'ex-3']),
       );
       expect(ds.loadedRigs, equals(['rig-a', 'rig-b']));
+    });
+
+    test('--rig-sample retries rig on later clip after scene load failure',
+        () async {
+      final clipA = _buildModeClip(
+        rigHash: rigA.sha256Hex,
+        rig: 'rig-a',
+        goodStretchX: 0,
+      );
+      final ds = _TrackingDataSource(
+        failRigOnce: 'rig-a',
+        catalog: CatalogParser.parseJson(
+          jsonEncode([
+            {
+              'id': 'ex-1',
+              'name': 'Ex 1',
+              'muscles': const <Object?>[],
+              'mistakes': const <Object?>[],
+              'frames': 2,
+              'fps': 30,
+            },
+            {
+              'id': 'ex-2',
+              'name': 'Ex 2',
+              'muscles': const <Object?>[],
+              'mistakes': const <Object?>[],
+              'frames': 2,
+              'fps': 30,
+            },
+          ]),
+        ),
+        clips: {'ex-1-male': clipA, 'ex-2-male': clipA},
+        rigs: {'rig-a': (json: rigA.json, bin: rigA.bin)},
+        skins: {ExerciseSex.male: fakeSkin},
+      );
+
+      final result = await EvalSweep(
+        dataSource: ds,
+        config: EvalConfig(
+          selectionMode: EvalSelectionMode.rigSample,
+          sexFilter: EvalSexFilter.male,
+          renderMode: EvalRenderMode.none,
+          outDir: tempOut.path,
+        ),
+      ).run();
+
+      expect(result.report.loadErrors, 1);
+      expect(result.report.passedClips, 1);
+      expect(ds.loadedRigs, equals(['rig-a', 'rig-a']));
     });
   });
 }

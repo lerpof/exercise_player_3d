@@ -45,9 +45,9 @@ class EvalSweep {
     required this.dataSource,
     required this.config,
     this.validator = const AnimationValidator(),
-    ContactSheetRenderer? renderer,
+    this.renderer = const ContactSheetRenderer(),
     this.log,
-  }) : renderer = renderer ?? const ContactSheetRenderer();
+  });
 
   /// Source used to fetch or read catalog, clip, rig, equipment, and skin data.
   final ExerciseDataSource dataSource;
@@ -85,7 +85,7 @@ class EvalSweep {
           for (final ex in catalog) {
             exerciseById[ex.id] = ex;
           }
-        } on Object {
+        } on Exception {
           // Proceed without catalog metadata when checking explicit IDs offline.
         }
         targetIds = config.exerciseIds;
@@ -121,14 +121,28 @@ class EvalSweep {
         }
 
         final assets = loaded.assets!;
-        final skin = SkinningEngine(clip: assets.clip, rig: assets.rig);
-        final clipResult = validator.validate(
-          skin,
-          exerciseId: exerciseId,
-          sex: sex.key,
-          includeMistakes: config.modesFilter == EvalModesFilter.all,
-          frameStride: config.frameStride,
-        );
+        final ClipAuditResult clipResult;
+        try {
+          final skin = SkinningEngine(clip: assets.clip, rig: assets.rig);
+          clipResult = validator.validate(
+            skin,
+            exerciseId: exerciseId,
+            sex: sex.key,
+            includeMistakes: config.modesFilter == EvalModesFilter.all,
+            frameStride: config.frameStride,
+          );
+        } on Object catch (e) {
+          final errorResult = _loadErrorResult(
+            exerciseId: exerciseId,
+            sex: sex,
+            rigName: assets.clip.header.rig,
+            frameCount: assets.clip.frameCount,
+            error: e,
+          );
+          results.add(errorResult);
+          log?.call('FAIL $exerciseId (${sex.key}): ${errorResult.loadError}');
+          continue;
+        }
         results.add(clipResult);
 
         final status = clipResult.hasErrors
@@ -150,22 +164,28 @@ class EvalSweep {
           if (modesToRender.isNotEmpty) {
             await sheetsDir.create(recursive: true);
             for (final modeResult in modesToRender) {
-              final pngBytes = await renderer.render(
-                assets: assets,
-                exerciseId: exerciseId,
-                sex: sex,
-                mode: modeResult.mode,
-                exercise: exerciseById[exerciseId],
-                highlightFrame: modeResult.worstFrame,
-                anomalySummary: modeResult.anomalies.isEmpty
-                    ? null
-                    : _formatAnomalySummary(modeResult),
-              );
-              final fileName =
-                  '${_safeFileSegment(exerciseId)}-${sex.key}-${_safeFileSegment(modeResult.mode)}.png';
-              final sheetPath = p.join(sheetsDir.path, fileName);
-              await File(sheetPath).writeAsBytes(pngBytes, flush: true);
-              renderedSheets.add(sheetPath);
+              try {
+                final pngBytes = await renderer.render(
+                  assets: assets,
+                  exerciseId: exerciseId,
+                  sex: sex,
+                  mode: modeResult.mode,
+                  exercise: exerciseById[exerciseId],
+                  highlightFrame: modeResult.worstFrame,
+                  anomalySummary: modeResult.anomalies.isEmpty
+                      ? null
+                      : _formatAnomalySummary(modeResult),
+                );
+                final fileName =
+                    '${_safeFileSegment(exerciseId)}-${sex.key}-${_safeFileSegment(modeResult.mode)}.png';
+                final sheetPath = p.join(sheetsDir.path, fileName);
+                await File(sheetPath).writeAsBytes(pngBytes, flush: true);
+                renderedSheets.add(sheetPath);
+              } on Object catch (e) {
+                log?.call(
+                  'RENDER FAIL $exerciseId (${sex.key}) [${modeResult.mode}]: $e',
+                );
+              }
             }
           }
         }
@@ -215,13 +235,10 @@ class EvalSweep {
       } on Object catch (e) {
         return (
           assets: null,
-          errorResult: ClipAuditResult(
+          errorResult: _loadErrorResult(
             exerciseId: exerciseId,
-            sex: sex.key,
-            rigName: 'unknown',
-            frameCount: 0,
-            modes: const <String, ModeAuditResult>{},
-            loadError: e.toString(),
+            sex: sex,
+            error: e,
           ),
           skipped: false,
         );
@@ -236,36 +253,33 @@ class EvalSweep {
     } on Object catch (e) {
       return (
         assets: null,
-        errorResult: ClipAuditResult(
+        errorResult: _loadErrorResult(
           exerciseId: exerciseId,
-          sex: sex.key,
-          rigName: 'unknown',
-          frameCount: 0,
-          modes: const <String, ModeAuditResult>{},
-          loadError: e.toString(),
+          sex: sex,
+          error: e,
         ),
         skipped: false,
       );
     }
 
     final rigName = clip.header.rig;
-    if (!seenRigs.add(rigName)) {
+    if (seenRigs.contains(rigName)) {
       return (assets: null, errorResult: null, skipped: true);
     }
 
     try {
       final assets = await _loadSceneFromClip(clip, sex);
+      seenRigs.add(rigName);
       return (assets: assets, errorResult: null, skipped: false);
     } on Object catch (e) {
       return (
         assets: null,
-        errorResult: ClipAuditResult(
+        errorResult: _loadErrorResult(
           exerciseId: exerciseId,
-          sex: sex.key,
+          sex: sex,
           rigName: rigName,
           frameCount: clip.frameCount,
-          modes: const <String, ModeAuditResult>{},
-          loadError: e.toString(),
+          error: e,
         ),
         skipped: false,
       );
@@ -320,6 +334,22 @@ class EvalSweep {
     });
     return top.join(' | ');
   }
+
+  static ClipAuditResult _loadErrorResult({
+    required String exerciseId,
+    required ExerciseSex sex,
+    required Object error,
+    String rigName = 'unknown',
+    int frameCount = 0,
+  }) =>
+      ClipAuditResult(
+        exerciseId: exerciseId,
+        sex: sex.key,
+        rigName: rigName,
+        frameCount: frameCount,
+        modes: const <String, ModeAuditResult>{},
+        loadError: error.toString(),
+      );
 
   static String _safeFileSegment(String raw) =>
       raw.replaceAll(RegExp('[^a-zA-Z0-9._-]'), '_');
