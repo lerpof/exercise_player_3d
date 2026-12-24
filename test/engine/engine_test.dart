@@ -67,7 +67,8 @@ void main() {
       expect(() => engine.restPoints[0] = 42, throwsUnsupportedError);
     });
 
-    test('dual-quaternion skinning preserves distance for 2-bone arm vertex', () {
+    test('dual-quaternion skinning preserves distance for 2-bone arm vertex',
+        () {
       // Rig with upperL + fore0L, one 2-bone vertex at (1, 0, 0) rotated 90 deg around Z
       final weld = Uint16List.fromList([0, 1, 2]);
       final uv = Uint16List.fromList([0, 0, 1, 0, 0, 1]);
@@ -206,12 +207,30 @@ void main() {
 
       // Key 0: identity. Key 1: +90 deg about Z fixing pivot p: t = p - Rz(90)*p = (px + py, py - px, 0)
       final good = Float32List.fromList([
-        1, 0, 0, 0,
-        0, 1, 0, 0,
-        0, 0, 1, 0,
-        0, -1, 0, px + py,
-        1, 0, 0, py - px,
-        0, 0, 1, 0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        -1,
+        0,
+        px + py,
+        1,
+        0,
+        0,
+        py - px,
+        0,
+        0,
+        1,
+        0,
       ]);
       final depth = Float32List.fromList([0.0, 0.5, 1.0]);
       final cb = BytesBuilder();
@@ -255,7 +274,8 @@ void main() {
       expect(engine.points[5], closeTo(pz, 1e-4));
     });
 
-    test('DQS on grip joint with non-identity rest preserves rigid transform', () {
+    test('DQS on grip joint with non-identity rest preserves rigid transform',
+        () {
       // Build a 2-joint rig (upperL + gripL) matching body-grip-female.
       // Compute gripL rest basis matching Skin.kt to place both joints in a
       // consistent rigid pose (key 0 = rest, key 1 = whole body rotated +90 deg Z).
@@ -265,7 +285,8 @@ void main() {
       final forward = side.cross(along);
       final restMat = Matrix3.columns(side, along, forward);
       final palmWorld = restMat.transformed(Vector3(0, 0.09, 0.015));
-      final gripOrigin = Vector3(-0.184 * height, 0.541 * height, 0) + palmWorld;
+      final gripOrigin =
+          Vector3(-0.184 * height, 0.541 * height, 0) + palmWorld;
 
       // Local offset in gripL space for a hand vertex; compute its world rest position
       // so both upperL (origin=0, rest=I) and gripL (origin=gripOrigin, rest=restMat)
@@ -282,10 +303,22 @@ void main() {
       final spans = Uint8List.fromList([2, 1, 1]);
       final bones = Uint8List.fromList([0, 1, 1, 0]);
       final bind = Float32List.fromList([
-        worldPt.x * 0.5, worldPt.y * 0.5, worldPt.z * 0.5, 0.5,
-        localGrip.x * 0.5, localGrip.y * 0.5, localGrip.z * 0.5, 0.5,
-        localGrip.x, localGrip.y, localGrip.z, 1.0,
-        worldPt.x + 0.1, worldPt.y, worldPt.z, 1.0,
+        worldPt.x * 0.5,
+        worldPt.y * 0.5,
+        worldPt.z * 0.5,
+        0.5,
+        localGrip.x * 0.5,
+        localGrip.y * 0.5,
+        localGrip.z * 0.5,
+        0.5,
+        localGrip.x,
+        localGrip.y,
+        localGrip.z,
+        1.0,
+        worldPt.x + 0.1,
+        worldPt.y,
+        worldPt.z,
+        1.0,
       ]);
 
       final b = BytesBuilder();
@@ -322,10 +355,19 @@ void main() {
       final gripOrg1 = rz90.transformed(gripOrigin);
 
       List<double> packMat(Matrix3 r, Vector3 t) => [
-        r.entry(0, 0), r.entry(0, 1), r.entry(0, 2), t.x,
-        r.entry(1, 0), r.entry(1, 1), r.entry(1, 2), t.y,
-        r.entry(2, 0), r.entry(2, 1), r.entry(2, 2), t.z,
-      ];
+            r.entry(0, 0),
+            r.entry(0, 1),
+            r.entry(0, 2),
+            t.x,
+            r.entry(1, 0),
+            r.entry(1, 1),
+            r.entry(1, 2),
+            t.y,
+            r.entry(2, 0),
+            r.entry(2, 1),
+            r.entry(2, 2),
+            t.z,
+          ];
 
       final good = Float32List.fromList([
         ...packMat(Matrix3.identity(), Vector3.zero()),
@@ -423,7 +465,9 @@ void main() {
   });
 
   group('OrbitCamera & PlaybackEngine', () {
-    test('PlaybackEngine advances clock, blends forms, and respects reduced motion', () {
+    test(
+        'PlaybackEngine advances clock, blends forms, and respects reduced motion',
+        () {
       final synRig = buildSyntheticRig();
       final clip = Ttf1Parser.parseClip(
         buildSyntheticClip(rigHash: synRig.sha256Hex),

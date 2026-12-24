@@ -56,10 +56,12 @@ abstract final class PaintSolver {
     for (var group = 0; group < counts.length; group++) {
       final size = counts[group];
       final visible = group > 0 && (selected == 0 || selected == group);
-      final raw = (visible && (group - 1) < opacity.length) ? opacity[group - 1] : 0.0;
+      final raw =
+          (visible && (group - 1) < opacity.length) ? opacity[group - 1] : 0.0;
       final t = (raw / 0.8).clamp(0.0, 1.0);
       // Inverse of smoothstep so downstream smoothstep yields linear perception.
-      final level = t == 0.0 ? 0.0 : 0.5 - math.sin(math.asin(1.0 - 2.0 * t) / 3.0);
+      final level =
+          t == 0.0 ? 0.0 : 0.5 - math.sin(math.asin(1.0 - 2.0 * t) / 3.0);
       final end = math.min(offset + size, triangles.length);
       for (var i = offset; i < end; i++) {
         final v = triangles[i];
@@ -109,7 +111,8 @@ abstract final class PaintSolver {
 
     final p = skin.points;
     final vertCount = skin.spans.length;
-    final distance = Float32List(vertCount)..fillRange(0, vertCount, double.infinity);
+    final distance = Float32List(vertCount)
+      ..fillRange(0, vertCount, double.infinity);
 
     var frontier = <int>[];
     for (final s in seeds) {

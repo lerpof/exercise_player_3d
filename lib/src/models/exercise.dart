@@ -45,9 +45,7 @@ class ExerciseMuscle {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is ExerciseMuscle &&
-          other.name == name &&
-          other.share == share;
+      other is ExerciseMuscle && other.name == name && other.share == share;
 
   @override
   int get hashCode => Object.hash(name, share);

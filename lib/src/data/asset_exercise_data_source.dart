@@ -32,8 +32,9 @@ class AssetExerciseDataSource extends ExerciseDataSource {
   final Map<String, ExerciseEquipment> _equipmentCache = {};
   final Map<ExerciseSex, Uint8List> _skinCache = {};
 
-  String _key(String relative) =>
-      prefix.isEmpty ? relative : '${prefix.replaceAll(RegExp(r'/+$'), '')}/$relative';
+  String _key(String relative) => prefix.isEmpty
+      ? relative
+      : '${prefix.replaceAll(RegExp(r'/+$'), '')}/$relative';
 
   Future<Uint8List> _loadBytes(String relative) async {
     final key = _key(relative);

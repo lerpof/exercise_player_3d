@@ -130,7 +130,8 @@ abstract final class Ttf1Parser {
         if (item is! List<Object?> || item.length < 4) {
           throw const Ttf1FormatException('Invalid part entry in TTF1 header');
         }
-        final shape = ClipPartShape.fromCode(_expectNum(item[0], 'part.shape').toInt());
+        final shape =
+            ClipPartShape.fromCode(_expectNum(item[0], 'part.shape').toInt());
         final width = _expectNum(item[1], 'part.width').toDouble();
         final depth = _expectNum(item[2], 'part.depth').toDouble();
         final color = _expectNum(item[3], 'part.color').toInt();
@@ -166,7 +167,9 @@ abstract final class Ttf1Parser {
     if (rawShadows is List<Object?>) {
       for (final item in rawShadows) {
         if (item is! List<Object?> || item.length < 4) {
-          throw const Ttf1FormatException('Invalid shadow entry in TTF1 header');
+          throw const Ttf1FormatException(
+            'Invalid shadow entry in TTF1 header',
+          );
         }
         shadows.add(
           ClipShadow(
@@ -188,9 +191,8 @@ abstract final class Ttf1Parser {
       );
     }
 
-    final camera = json['camera'] == null
-        ? null
-        : _parseFraming(json['camera'], 'camera');
+    final camera =
+        json['camera'] == null ? null : _parseFraming(json['camera'], 'camera');
 
     final guides = <String, ClipFraming>{};
     final rawGuides = json['guides'];
@@ -228,7 +230,10 @@ abstract final class Ttf1Parser {
     );
   }
 
-  static int _readPayloadOffset(Uint8List bytes, {required bool requirePayload}) {
+  static int _readPayloadOffset(
+    Uint8List bytes, {
+    required bool requirePayload,
+  }) {
     if (bytes.lengthInBytes < 16) {
       throw Ttf1FormatException(
         'TTF1 buffer too short (${bytes.lengthInBytes} bytes)',
@@ -309,7 +314,8 @@ Float32List readFloat32Slice(
   if (Endian.host == Endian.little && byteOffset % 4 == 0) {
     return Float32List.view(bytes.buffer, byteOffset, count);
   }
-  final data = ByteData.sublistView(bytes, slice.offset, slice.offset + slice.length);
+  final data =
+      ByteData.sublistView(bytes, slice.offset, slice.offset + slice.length);
   final out = Float32List(count);
   for (var i = 0; i < count; i++) {
     out[i] = data.getFloat32(i * 4, Endian.little);
@@ -329,7 +335,8 @@ Uint16List readUint16Slice(
   if (Endian.host == Endian.little && byteOffset.isEven) {
     return Uint16List.view(bytes.buffer, byteOffset, count);
   }
-  final data = ByteData.sublistView(bytes, slice.offset, slice.offset + slice.length);
+  final data =
+      ByteData.sublistView(bytes, slice.offset, slice.offset + slice.length);
   final out = Uint16List(count);
   for (var i = 0; i < count; i++) {
     out[i] = data.getUint16(i * 2, Endian.little);
@@ -344,7 +351,11 @@ Uint8List readUint8Slice(
   String key,
 ) {
   final slice = _requireBinarySlice(bytes, layout, key, 1);
-  return Uint8List.sublistView(bytes, slice.offset, slice.offset + slice.length);
+  return Uint8List.sublistView(
+    bytes,
+    slice.offset,
+    slice.offset + slice.length,
+  );
 }
 
 ByteSlice _requireBinarySlice(
@@ -375,7 +386,9 @@ Map<String, String> _parseStringMap(Object? value, String field) {
   for (final entry in value.entries) {
     final v = entry.value;
     if (v is! String) {
-      throw Ttf1FormatException('Expected string value in "$field.${entry.key}"');
+      throw Ttf1FormatException(
+        'Expected string value in "$field.${entry.key}"',
+      );
     }
     out[entry.key] = v;
   }

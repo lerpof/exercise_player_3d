@@ -17,8 +17,9 @@ class ExerciseDataException implements Exception {
   final Object? cause;
 
   @override
-  String toString() =>
-      cause == null ? 'ExerciseDataException: $message' : 'ExerciseDataException: $message ($cause)';
+  String toString() => cause == null
+      ? 'ExerciseDataException: $message'
+      : 'ExerciseDataException: $message ($cause)';
 }
 
 /// Complete set of parsed assets required to simulate and render one exercise clip.

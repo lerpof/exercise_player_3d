@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/lerpof/exercise_player_3d/security/advisories/new
+    about: Please report security vulnerabilities privately via GitHub Security Advisories instead of opening a public issue.
+  - name: Documentation & Dataset Guide
+    url: https://github.com/lerpof/exercise_player_3d#readme
+    about: Check the README and doc/dataset.md for usage, hosting, and caching questions.
