@@ -33,7 +33,8 @@ import 'package:flutter/material.dart';
 
 final dataSource = RemoteExerciseDataSource.baseUrl(
   Uri.parse('https://your-cdn.example.com/exercises/'),
-  // Optional: pass a local Directory for atomic on-disk caching
+  // Optional on mobile/desktop: pass a local Directory for atomic on-disk caching.
+  // Omit or pass null on Flutter Web.
   // cacheDir: cacheDirectory,
 );
 
@@ -60,7 +61,7 @@ class MyExerciseScreen extends StatelessWidget {
 
 ```dart
 final dataSource = RemoteExerciseDataSource(
-  cacheDir: cacheDirectory,
+  cacheDir: cacheDirectory, // pass null on Flutter Web
   urlResolver: (relativePath) async {
     // relativePath is e.g. 'clips/barbell-bench-press-male.bin',
     // 'rigs/body-grip-male.bin', 'equipment/bar-heavy.bin', 'skins/male.jpg'
@@ -68,6 +69,32 @@ final dataSource = RemoteExerciseDataSource(
   },
 );
 ```
+
+### Example App (Remote & Local Modes)
+
+The [`example/`](example/lib/main.dart) app includes an in-app **Remote / Local** switcher:
+- **Remote** streams from the companion dataset repo ([`lerpof/exercise_player_3d_data`](https://github.com/lerpof/exercise_player_3d_data)), or a custom `--dart-define=EXERCISE_BASE_URL=...` (plus optional `--dart-define=EXERCISE_CACHE_DIR=...`).
+- **Local** loads a bundled 3-exercise subset via `AssetExerciseDataSource` (`barbell-bench-press`, `push-up`, `dumbbell-curl`), or reads a local directory via `FileExerciseDataSource` when passed `--dart-define=EXERCISE_DATA_DIR=/path/to/data` on non-web platforms.
+
+## Dataset & Assets (Local or Remote)
+
+Because the full `TTF1` dataset is ~300 MB uncompressed, assets are hosted separately in [`lerpof/exercise_player_3d_data`](https://github.com/lerpof/exercise_player_3d_data) so the pub.dev package stays under 1 MB.
+
+Use the built-in pure-Dart CLI (`dart run exercise_player_3d:dataset`) to fetch a subset for local bundling or sync the dataset to your own storage:
+
+```bash
+# Fetch a minimal subset for Flutter asset bundling (auto-resolves rigs, equipment, skins, and licenses)
+dart run exercise_player_3d:dataset fetch \
+  --exercises barbell-bench-press,push-up,dumbbell-curl \
+  --out assets/exercises
+
+# Fetch the full dataset and upload to S3 / R2 / GCS / Firebase Storage (preview with --dry-run)
+dart run exercise_player_3d:dataset fetch --all --out ./data
+dart run exercise_player_3d:dataset upload \
+  --dir ./data --provider s3 --bucket my-bucket --prefix exercises --dry-run
+```
+
+See [**doc/dataset.md**](doc/dataset.md) for the full guide covering dataset layout, disk caching, self-hosting (`s3`, `r2`, `gcs`, `firebase`) + Web CORS, `AssetExerciseDataSource`, and `FileExerciseDataSource`.
 
 ## Architecture & Rendering Backend
 

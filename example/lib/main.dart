@@ -1,15 +1,60 @@
 import 'dart:async';
 
 import 'package:exercise_player_3d/exercise_player_3d.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 // Keep example compatible with both Flutter 3.27+ and 3.50+.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+// Conditional relative import keeps example importable from both example/ and root test/.
+// ignore: always_use_package_imports
+import 'src/data_source_stub.dart'
+    if (dart.library.io) 'src/data_source_io.dart' as platform_data;
+
 /// Default remote CDN base URL serving the MIT-licensed TTF1 exercise dataset.
 ///
-/// Replace with your own CDN, Firebase Storage, or S3 URL resolver in production.
-const _defaultBaseUrl =
-    'https://raw.githubusercontent.com/cihataykas/talktofit-3d-exercises/main/data/';
+/// Override at build/run time with `--dart-define=EXERCISE_BASE_URL=...`, or
+/// replace with your own CDN, Firebase Storage, or S3 URL resolver in production.
+const defaultExerciseBaseUrl =
+    'https://raw.githubusercontent.com/lerpof/exercise_player_3d_data/main/data/';
+
+const _envBaseUrl = String.fromEnvironment('EXERCISE_BASE_URL');
+const _envCacheDir = String.fromEnvironment('EXERCISE_CACHE_DIR');
+const _envDataDir = String.fromEnvironment('EXERCISE_DATA_DIR');
+
+/// Data source mode for the example application.
+enum ExampleDataMode {
+  /// Streams exercise assets from a remote HTTP/CDN base URL.
+  remote,
+
+  /// Loads exercise assets locally from bundled assets or `EXERCISE_DATA_DIR`.
+  local,
+}
+
+/// Factory creating an [ExerciseDataSource] for the given [ExampleDataMode].
+typedef ExampleDataSourceFactory = ExerciseDataSource Function(
+  ExampleDataMode mode,
+);
+
+/// Creates the default [ExerciseDataSource] for [mode].
+///
+/// Uses `--dart-define=EXERCISE_BASE_URL=...` and `--dart-define=EXERCISE_CACHE_DIR=...`
+/// in [ExampleDataMode.remote], and `--dart-define=EXERCISE_DATA_DIR=...` (on
+/// non-web platforms) or bundled `assets/exercises` in [ExampleDataMode.local].
+ExerciseDataSource createExampleDataSource(
+  ExampleDataMode mode, {
+  String baseUrl = _envBaseUrl,
+  String cacheDir = _envCacheDir,
+  String dataDir = _envDataDir,
+}) {
+  final resolvedBaseUrl = baseUrl.isEmpty ? defaultExerciseBaseUrl : baseUrl;
+  return platform_data.createPlatformDataSource(
+    isLocal: mode == ExampleDataMode.local,
+    baseUrl: resolvedBaseUrl,
+    cacheDir: cacheDir,
+    dataDir: dataDir,
+  );
+}
 
 void main() {
   runApp(const ExercisePlayerExampleApp());
@@ -18,7 +63,17 @@ void main() {
 /// Example application demonstrating [ExercisePlayer3D].
 class ExercisePlayerExampleApp extends StatelessWidget {
   /// Creates the example app.
-  const ExercisePlayerExampleApp({super.key});
+  const ExercisePlayerExampleApp({
+    this.dataSourceFactory,
+    this.initialMode = ExampleDataMode.remote,
+    super.key,
+  });
+
+  /// Optional factory used to create data sources when switching modes.
+  final ExampleDataSourceFactory? dataSourceFactory;
+
+  /// Initial data source mode shown at startup.
+  final ExampleDataMode initialMode;
 
   @override
   Widget build(BuildContext context) {
@@ -28,13 +83,22 @@ class ExercisePlayerExampleApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFFFF5A4E),
         useMaterial3: true,
       ),
-      home: const _ExercisePlayerDemoPage(),
+      home: _ExercisePlayerDemoPage(
+        dataSourceFactory: dataSourceFactory ?? createExampleDataSource,
+        initialMode: initialMode,
+      ),
     );
   }
 }
 
 class _ExercisePlayerDemoPage extends StatefulWidget {
-  const _ExercisePlayerDemoPage();
+  const _ExercisePlayerDemoPage({
+    required this.dataSourceFactory,
+    required this.initialMode,
+  });
+
+  final ExampleDataSourceFactory dataSourceFactory;
+  final ExampleDataMode initialMode;
 
   @override
   State<_ExercisePlayerDemoPage> createState() =>
@@ -42,9 +106,11 @@ class _ExercisePlayerDemoPage extends StatefulWidget {
 }
 
 class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
-  late final RemoteExerciseDataSource _dataSource;
+  late ExampleDataMode _mode;
+  late ExerciseDataSource _dataSource;
   late final ExercisePlayerController _controller;
 
+  int _catalogLoadGeneration = 0;
   List<Exercise> _catalog = const [];
   Exercise? _selectedExercise;
   ExerciseSex _sex = ExerciseSex.male;
@@ -55,7 +121,8 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   @override
   void initState() {
     super.initState();
-    _dataSource = RemoteExerciseDataSource.baseUrl(Uri.parse(_defaultBaseUrl));
+    _mode = widget.initialMode;
+    _dataSource = widget.dataSourceFactory(_mode);
     _controller = ExercisePlayerController();
     unawaited(_loadCatalog());
   }
@@ -67,10 +134,47 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     super.dispose();
   }
 
+  void _switchMode(ExampleDataMode nextMode) {
+    if (nextMode == _mode) return;
+    final previousSource = _dataSource;
+    final nextSource = widget.dataSourceFactory(nextMode);
+    _controller
+      ..setMistake(null)
+      ..selectMuscle(0);
+    setState(() {
+      _mode = nextMode;
+      _dataSource = nextSource;
+      _catalog = const [];
+      _selectedExercise = null;
+      _catalogError = null;
+      _catalogLoading = true;
+    });
+    previousSource.dispose();
+    unawaited(_loadCatalog());
+  }
+
+  void _retryCatalogLoad() {
+    setState(() {
+      _catalogError = null;
+      _catalogLoading = true;
+    });
+    unawaited(_loadCatalog());
+  }
+
   Future<void> _loadCatalog() async {
+    final generation = ++_catalogLoadGeneration;
     try {
       final list = await _dataSource.loadCatalog();
-      if (!mounted) return;
+      if (!mounted || generation != _catalogLoadGeneration) return;
+      if (list.isEmpty) {
+        setState(() {
+          _catalog = const [];
+          _selectedExercise = null;
+          _catalogError = const ExerciseDataException('Catalog is empty.');
+          _catalogLoading = false;
+        });
+        return;
+      }
       final initial = list.firstWhere(
         (e) => e.id == 'barbell-bench-press',
         orElse: () => list.first,
@@ -78,10 +182,11 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
       setState(() {
         _catalog = list;
         _selectedExercise = initial;
+        _catalogError = null;
         _catalogLoading = false;
       });
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _catalogLoadGeneration) return;
       setState(() {
         _catalogError = e;
         _catalogLoading = false;
@@ -126,20 +231,68 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
           ),
         ],
       ),
-      body: _catalogLoading
-          ? const Center(child: CircularProgressIndicator.adaptive())
-          : _catalogError != null || exercise == null
-              ? Center(child: Text('Failed to load catalog: $_catalogError'))
-              : Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SegmentedButton<ExampleDataMode>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: ExampleDataMode.remote,
+                        label: Text('Remote'),
                       ),
-                      child: Row(
+                      ButtonSegment(
+                        value: ExampleDataMode.local,
+                        label: Text('Local'),
+                      ),
+                    ],
+                    selected: {_mode},
+                    onSelectionChanged: (s) => _switchMode(s.first),
+                  ),
+                  SegmentedButton<ExerciseSex>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: ExerciseSex.male,
+                        label: Text('M'),
+                      ),
+                      ButtonSegment(
+                        value: ExerciseSex.female,
+                        label: Text('F'),
+                      ),
+                    ],
+                    selected: {_sex},
+                    onSelectionChanged: (s) => setState(() => _sex = s.first),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: _catalogLoading
+                ? const Center(child: CircularProgressIndicator.adaptive())
+                : _catalogError != null || exercise == null
+                    ? _CatalogErrorView(
+                        mode: _mode,
+                        error: _catalogError,
+                        onRetry: _retryCatalogLoad,
+                      )
+                    : Column(
                         children: [
-                          Expanded(
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 4,
+                            ),
                             child: DropdownButton<Exercise>(
                               isExpanded: true,
                               value: exercise,
@@ -163,48 +316,86 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
                               },
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          SegmentedButton<ExerciseSex>(
-                            segments: const [
-                              ButtonSegment(
-                                value: ExerciseSex.male,
-                                label: Text('M'),
-                              ),
-                              ButtonSegment(
-                                value: ExerciseSex.female,
-                                label: Text('F'),
-                              ),
-                            ],
-                            selected: {_sex},
-                            onSelectionChanged: (s) =>
-                                setState(() => _sex = s.first),
+                          Expanded(
+                            child: ExercisePlayer3D(
+                              dataSource: _dataSource,
+                              exercise: exercise,
+                              sex: _sex,
+                              controller: _controller,
+                              theme: _theme,
+                              onMuscle: (idx) {
+                                final next =
+                                    idx == _controller.selectedMuscle ? 0 : idx;
+                                _controller.selectMuscle(next);
+                              },
+                            ),
+                          ),
+                          ListenableBuilder(
+                            listenable: _controller,
+                            builder: (context, _) => _ControlsPanel(
+                              exercise: exercise,
+                              controller: _controller,
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                    Expanded(
-                      child: ExercisePlayer3D(
-                        dataSource: _dataSource,
-                        exercise: exercise,
-                        sex: _sex,
-                        controller: _controller,
-                        theme: _theme,
-                        onMuscle: (idx) {
-                          final next =
-                              idx == _controller.selectedMuscle ? 0 : idx;
-                          _controller.selectMuscle(next);
-                        },
-                      ),
-                    ),
-                    ListenableBuilder(
-                      listenable: _controller,
-                      builder: (context, _) => _ControlsPanel(
-                        exercise: exercise,
-                        controller: _controller,
-                      ),
-                    ),
-                  ],
-                ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CatalogErrorView extends StatelessWidget {
+  const _CatalogErrorView({
+    required this.mode,
+    required this.error,
+    required this.onRetry,
+  });
+
+  final ExampleDataMode mode;
+  final Object? error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = switch (mode) {
+      ExampleDataMode.local when !kIsWeb && _envDataDir.isNotEmpty =>
+        'Verify EXERCISE_DATA_DIR="$_envDataDir" contains catalog.json, '
+            'clips/, rigs/, equipment/, and skins/.',
+      ExampleDataMode.local =>
+        'Local assets are unavailable. Run from the package root:\n'
+            'dart run exercise_player_3d:dataset fetch '
+            '--exercises barbell-bench-press,push-up,dumbbell-curl '
+            '--out example/assets/exercises',
+      ExampleDataMode.remote =>
+        'Check network connectivity or switch to Local mode.',
+    };
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Failed to load catalog: $error',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              hint,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 16),
+            FilledButton.tonal(
+              onPressed: onRetry,
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -220,8 +411,9 @@ class _ControlsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final maxFrame =
-        controller.frameCount > 1 ? (controller.frameCount - 1).toDouble() : 1.0;
+    final maxFrame = controller.frameCount > 1
+        ? (controller.frameCount - 1).toDouble()
+        : 1.0;
     return SafeArea(
       top: false,
       child: Padding(
