@@ -42,6 +42,8 @@ class ValidationThresholds {
   const ValidationThresholds({
     this.edgeStretchWarnRatio = 2.5,
     this.edgeStretchErrorRatio = 4.0,
+    this.edgeStretchMinWarnDelta = 0.12,
+    this.edgeStretchMinErrorDelta = 0.22,
     this.edgeStretchMaxAbsolute = 0.45,
     this.minRestEdgeLength = 1e-4,
     this.frameJumpWarnMeters = 0.25,
@@ -61,6 +63,10 @@ class ValidationThresholds {
           (json['edgeStretchWarnRatio'] as num?)?.toDouble() ?? 2.5,
       edgeStretchErrorRatio:
           (json['edgeStretchErrorRatio'] as num?)?.toDouble() ?? 4.0,
+      edgeStretchMinWarnDelta:
+          (json['edgeStretchMinWarnDelta'] as num?)?.toDouble() ?? 0.12,
+      edgeStretchMinErrorDelta:
+          (json['edgeStretchMinErrorDelta'] as num?)?.toDouble() ?? 0.22,
       edgeStretchMaxAbsolute:
           (json['edgeStretchMaxAbsolute'] as num?)?.toDouble() ?? 0.45,
       minRestEdgeLength:
@@ -89,6 +95,15 @@ class ValidationThresholds {
 
   /// Posed-to-rest edge length ratio triggering an error.
   final double edgeStretchErrorRatio;
+
+  /// Minimum absolute edge elongation (`posed - rest` in metres) required
+  /// before [edgeStretchWarnRatio] triggers a warning (filters sub-centimetre
+  /// joint creases).
+  final double edgeStretchMinWarnDelta;
+
+  /// Minimum absolute edge elongation (`posed - rest` in metres) required
+  /// before [edgeStretchErrorRatio] triggers an error.
+  final double edgeStretchMinErrorDelta;
 
   /// Absolute edge elongation (`posed - rest` in metres) triggering an error.
   final double edgeStretchMaxAbsolute;
@@ -124,6 +139,8 @@ class ValidationThresholds {
   Map<String, Object?> toJson() => <String, Object?>{
         'edgeStretchWarnRatio': edgeStretchWarnRatio,
         'edgeStretchErrorRatio': edgeStretchErrorRatio,
+        'edgeStretchMinWarnDelta': edgeStretchMinWarnDelta,
+        'edgeStretchMinErrorDelta': edgeStretchMinErrorDelta,
         'edgeStretchMaxAbsolute': edgeStretchMaxAbsolute,
         'minRestEdgeLength': minRestEdgeLength,
         'frameJumpWarnMeters': frameJumpWarnMeters,
@@ -697,7 +714,8 @@ class AnimationValidator {
       final ratio = posedLen / restLen;
       final stretchDelta = posedLen - restLen;
 
-      if (ratio >= thresholds.edgeStretchErrorRatio) {
+      if (ratio >= thresholds.edgeStretchErrorRatio &&
+          stretchDelta >= thresholds.edgeStretchMinErrorDelta) {
         _record(
           acc,
           AnimationAnomaly(
@@ -725,7 +743,8 @@ class AnimationValidator {
                 'edge(${edgeA[e]},${edgeB[e]}) delta=+${stretchDelta.toStringAsFixed(3)}m (${ratio.toStringAsFixed(2)}x)',
           ),
         );
-      } else if (ratio >= thresholds.edgeStretchWarnRatio) {
+      } else if (ratio >= thresholds.edgeStretchWarnRatio &&
+          stretchDelta >= thresholds.edgeStretchMinWarnDelta) {
         _record(
           acc,
           AnimationAnomaly(

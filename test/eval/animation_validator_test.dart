@@ -390,6 +390,24 @@ void main() {
       expect(absAnomaly.severity, AnomalySeverity.error);
       expect(absAnomaly.metric, closeTo(0.6, 1e-4));
       expect(absAnomaly.threshold, closeTo(0.45, 1e-6));
+
+      // Sub-centimetre crease fold: 0.0005m -> 0.005m (ratio=10x, delta=0.0045m < 0.12m)
+      // must not trigger false-positive edgeStretch errors or warnings.
+      final creaseSetup = _buildTestSkin(
+        triangleScale: 0.0005,
+        depthFrames: [0.0, 1.0],
+        goodJointTranslations: [
+          [0, 0, 0, 0, 0, 0],
+          [0, 0, 0, 0, 0.0045, 0],
+        ],
+      );
+      final creaseRes = validator.validate(
+        creaseSetup.skin,
+        exerciseId: 'ex-crease',
+        sex: 'female',
+      );
+      expect(creaseRes.passed, isTrue);
+      expect(creaseRes.anomalies, isEmpty);
     });
 
     test('detects frameJump warning and error at exact jump frame', () {
