@@ -609,10 +609,11 @@ void main() {
     test(
         'catches synthetic body-equipment occlusion by default, surfaces viewpoint in reports, renders sheet, and skips with --no-occlusion',
         () async {
-      // Body triangle at z=+0.20, equipment triangle at z=+0.10, default camera at +X.
-      // Geometry is completely valid; `front` view exposes body/equipment bleed.
-      final synRig = _buildZPlaneRig(z: 0.20);
-      final eqBytes = _buildZPlaneEquipment(z: 0.10);
+      // Body triangle on z=0.0, tilted equipment on z=-2.0*y (avgZ=+0.133 > 0.0,
+      // upper apex at z=-0.80 behind body), default camera at +X.
+      // Geometry is valid and edge-on from +X; `front` view exposes bleed.
+      final synRig = _buildZPlaneRig(z: 0);
+      final eqBytes = _buildTiltedZPlaneEquipment();
       final clipBytes = _buildZPlaneClip(
         rigHash: synRig.sha256Hex,
         stationary: 'bench',
@@ -822,11 +823,14 @@ void main() {
   return (json: jsonStr, bin: bin, sha256Hex: sha256Hex);
 }
 
-({String json, Uint8List bin}) _buildZPlaneEquipment({required double z}) {
+({String json, Uint8List bin}) _buildTiltedZPlaneEquipment() {
+  // Lies on z = -2.0 * y (collinear/zero-area from +X), with avgZ = +0.133 > 0.0
+  // so painter's algorithm sorts it after the z = 0 body while y > 0 dips
+  // behind the body (down to z = -0.80).
   final positions = Float32List.fromList([
-    -0.35, -0.35, z, //
-    0.35, -0.35, z, //
-    0.0, 0.35, z, //
+    -0.38, -0.30, 0.60, //
+    0.38, -0.30, 0.60, //
+    0.0, 0.40, -0.80, //
   ]);
   final normals = Float32List.fromList([
     0, 0, 1, //

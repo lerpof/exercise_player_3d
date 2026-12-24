@@ -411,25 +411,27 @@ void main() {
     });
 
     test(
-        'equipment behind body within same 31.25 cm band triggers bodyEquipmentOcclusion with accurate pixel mask',
+        'tilted equipment whose avgZ sorts in front of body triggers bodyEquipmentOcclusion with accurate pixel mask',
         () {
       // Camera looks from +Z toward origin.
-      // Body triangle is closer at z = +0.15; equipment triangle is farther at z = +0.05.
-      // Both fall in the same 31.25 cm depth band (band 7) so CanvasExerciseRenderer
-      // draws body first and equipment second, painting equipment over the closer body.
+      // Body triangle sits at z = 0.0 (avgZ = 0.0).
+      // Tilted equipment triangle has avgZ = (+0.30 + 0.30 - 0.30) / 3 = +0.10
+      // (closer than body, so painter's algorithm draws body first and equipment
+      // second), while its upper tip and center (0, 0) dip to z <= -0.085 m
+      // (behind the body by > 0.015 m), causing genuine painter's-algorithm bleed.
       final eq = _buildCustomEquipment(
         positions: [
-          -0.35, -0.35, 0.05, //
-          0.35, -0.35, 0.05, //
-          0.0, 0.35, 0.05, //
+          -0.40, -0.45, 0.30, //
+          0.40, -0.45, 0.30, //
+          0.0, 0.25, -0.30, //
         ],
         indices: [0, 1, 2],
       );
       final scene = _assembleScene(
         bodyPoints: [
-          -0.45, -0.45, 0.15, //
-          0.45, -0.45, 0.15, //
-          0.0, 0.45, 0.15, //
+          -0.45, -0.45, 0.0, //
+          0.45, -0.45, 0.0, //
+          0.0, 0.45, 0.0, //
         ],
         bodyIndices: [0, 1, 2],
         cameraFrom: [0, 0, 1],
@@ -537,23 +539,24 @@ void main() {
     test(
         'angle-dependent bleed hidden from default camera is caught by front and orbit viewpoints',
         () {
-      // Default camera looks from +X (side view), where both z=const triangles
-      // are edge-on (zero screen area), so defaultView sees no overlap.
-      // From `front` (yaw 0°, looking along +Z), body (+0.20) is directly in front of
-      // equipment (+0.10) within the same 31.25 cm band, causing bleed.
+      // Default camera looks from +X (side view), where both z = 0 (body) and
+      // z = 1.2 * y (equipment) project onto zero-area lines, so defaultView
+      // sees no overlap. From `front` (yaw 0°, looking along +Z), equipment has
+      // avgZ = +0.08 > 0.0 (drawn after body), while its lower apex sits at
+      // z = -0.36 behind the body at z = 0.0, causing genuine bleed.
       final eq = _buildCustomEquipment(
         positions: [
-          -0.35, -0.35, 0.10, //
-          0.35, -0.35, 0.10, //
-          0.0, 0.35, 0.10, //
+          -0.30, 0.25, 0.30, //
+          0.0, -0.30, -0.36, //
+          0.30, 0.25, 0.30, //
         ],
         indices: [0, 1, 2],
       );
       final scene = _assembleScene(
         bodyPoints: [
-          -0.45, -0.45, 0.20, //
-          0.45, -0.45, 0.20, //
-          0.0, 0.45, 0.20, //
+          -0.45, -0.45, 0.0, //
+          0.45, -0.45, 0.0, //
+          0.0, 0.45, 0.0, //
         ],
         bodyIndices: [0, 1, 2],
         cameraFrom: [1, 0, 0],
@@ -590,22 +593,24 @@ void main() {
         'angle-dependent bleed hidden from default front view is caught by orbit+90 viewpoint',
         () {
       // Default camera looks from +Z (yaw 0°).
-      // Body is at x = +0.20, equipment is at x = +0.10 (in YZ plane, facing +X).
-      // From front (+Z) and orbit-90 (-X) they are edge-on or back-facing,
-      // while from orbit+90 (+X) both face the camera in the same 31.25 cm band.
+      // Body lies at x = 0.0 (YZ plane, facing +X) and equipment lies on
+      // x = 0.7 * y: from front (+Z) both project to zero-area lines, and from
+      // orbit-90 (-X) both are back-facing, while from orbit+90 (+X) equipment
+      // has avgX = +0.1517 > 0.0 (drawn after body) with its lower tip at
+      // x = -0.175 behind the body.
       final eq = _buildCustomEquipment(
         positions: [
-          0.10, -0.35, 0.35, //
-          0.10, -0.35, -0.35, //
-          0.10, 0.35, 0.0, //
+          0.315, 0.45, 0.35, //
+          -0.175, -0.25, 0.0, //
+          0.315, 0.45, -0.35, //
         ],
         indices: [0, 1, 2],
       );
       final scene = _assembleScene(
         bodyPoints: [
-          0.20, -0.45, 0.45, //
-          0.20, -0.45, -0.45, //
-          0.20, 0.45, 0.0, //
+          0.0, -0.45, 0.45, //
+          0.0, -0.45, -0.45, //
+          0.0, 0.45, 0.0, //
         ],
         bodyIndices: [0, 1, 2],
         cameraFrom: [0, 0, 1],
