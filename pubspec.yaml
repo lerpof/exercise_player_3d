@@ -4,7 +4,7 @@ description: >-
   TTF1 exercise format, dual-quaternion skinning, equipment, muscle isolation,
   and mistake comparisons.
 version: 0.1.0
-repository: https://github.com/ermeo/exercise_player_3d
+repository: https://github.com/lerpof/exercise_player_3d
 
 environment:
   sdk: ^3.6.0
