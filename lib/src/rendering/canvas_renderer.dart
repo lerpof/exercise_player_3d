@@ -3,8 +3,59 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:vector_math/vector_math_64.dart';
+
+/// A single ordered triangle draw slice emitted by [CanvasExerciseRenderer].
+@internal
+class RenderDrawCall {
+  /// Creates an immutable [RenderDrawCall].
+  const RenderDrawCall({
+    required this.isBody,
+    required this.indices,
+  });
+
+  /// Whether this draw call renders body skin triangles (`true`) or solid
+  /// equipment triangles (`false`).
+  final bool isBody;
+
+  /// Triangle vertex indices (3 per triangle) into `bodyXY` or `solidXY`.
+  final Uint16List indices;
+}
+
+/// Snapshot of projected vertices, clip-space depths, equipment ownership, and
+/// exact back-to-front draw calls emitted by [CanvasExerciseRenderer].
+@internal
+class RenderDrawOrder {
+  /// Creates an immutable [RenderDrawOrder] snapshot.
+  const RenderDrawOrder({
+    required this.bodyXY,
+    required this.bodyDepth,
+    required this.solidXY,
+    required this.solidDepth,
+    required this.solidVertexInstanceIds,
+    required this.drawCalls,
+  });
+
+  /// Screen-space XY coordinates `(x, y)` per drawn body vertex.
+  final Float32List bodyXY;
+
+  /// Clip-space depth (`cw`) per drawn body vertex (mapped via `skin.weld`).
+  final Float32List bodyDepth;
+
+  /// Screen-space XY coordinates `(x, y)` per solid equipment vertex.
+  final Float32List solidXY;
+
+  /// Clip-space depth (`cw`) per solid equipment vertex.
+  final Float32List solidDepth;
+
+  /// Equipment instance index in `scene.equipment` for each solid vertex.
+  final Int32List solidVertexInstanceIds;
+
+  /// Ordered back-to-front triangle draw slices matching `Canvas.drawVertices`.
+  final List<RenderDrawCall> drawCalls;
+}
 
 /// Pure Flutter [ExerciseRenderer] backed by `Canvas.drawVertices`, GPU-sampled
 /// skin `ImageShader` modulation, per-vertex 3-lamp studio lighting, and O(N)
@@ -57,42 +108,27 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
 
     _drawBackdrop(canvas, size, scene);
 
-    final ratio = size.height / size.width;
-    final vp = scene.camera.viewProjectionMatrix(ratio);
-    final m = vp.storage;
-    final halfW = size.width * 0.5;
-    final halfH = size.height * 0.5;
+    final view = _prepareView(size, scene);
 
     if (scene.skin.clip.header.water == null &&
         scene.skin.clip.header.shadows.isNotEmpty) {
-      _drawShadows(canvas, size, scene, m, halfW, halfH);
+      _drawShadows(canvas, size, scene, view.m, view.halfW, view.halfH);
     }
 
-    // Compute camera-space depth range around target for 256-bucket quantization.
-    final minZ = math.max(0.1, scene.camera.distance - 2.5);
-    final maxZ = scene.camera.distance + 2.5;
-    final invZRange = (_depthBuckets - 1) / (maxZ - minZ);
-
-    _prepareBody(scene, m, halfW, halfH, minZ, invZRange);
-    final solidTriCount = _prepareSolids(scene, m, halfW, halfH, minZ, invZRange);
+    final solid = _prepareScene(
+      scene,
+      view.m,
+      view.halfW,
+      view.halfH,
+      computeLighting: true,
+      collectInstanceIds: false,
+    );
 
     final skinPaint = _buildSkinPaint(scene.skinImage);
     final solidPaint = Paint();
 
-    // Draw back-to-front in 16 interleaved depth bands so body & equipment sort cleanly.
-    for (var band = _depthBands - 1; band >= 0; band--) {
-      final bucketHigh = (band + 1) * _bucketsPerBand - 1;
-      final bucketLow = band * _bucketsPerBand;
-
-      // Body run for this band
-      final bodyStart = _bodyBucketOffsets[bucketHigh];
-      final bodyEnd = _bodyBucketOffsets[bucketLow] + _bodyBucketCounts[bucketLow];
-      if (bodyEnd > bodyStart) {
-        final idxSlice = Uint16List.sublistView(
-          _bodySortedIdx,
-          bodyStart * 3,
-          bodyEnd * 3,
-        );
+    _forEachDrawBand(solid.triCount, (isBody, idxSlice) {
+      if (isBody) {
         final verts = ui.Vertices.raw(
           ui.VertexMode.triangles,
           _bodyXY,
@@ -105,6 +141,155 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
           scene.skinImage != null ? BlendMode.modulate : BlendMode.dst,
           skinPaint,
         );
+      } else {
+        final verts = ui.Vertices.raw(
+          ui.VertexMode.triangles,
+          _solidXY,
+          colors: _solidColors,
+          indices: idxSlice,
+        );
+        canvas.drawVertices(verts, BlendMode.dst, solidPaint);
+      }
+    });
+
+    final waterY = scene.skin.clip.header.water;
+    if (waterY != null) {
+      _drawWater(canvas, waterY, view.m, view.halfW, view.halfH);
+    }
+  }
+
+  /// Computes projected vertices, clip-space depths, equipment instance IDs,
+  /// and exact back-to-front draw calls for [scene] within [size] without
+  /// issuing canvas draw commands.
+  @internal
+  RenderDrawOrder inspectDrawOrder(Size size, RenderSceneData scene) {
+    if (size.width <= 0 || size.height <= 0) {
+      return RenderDrawOrder(
+        bodyXY: Float32List(0),
+        bodyDepth: Float32List(0),
+        solidXY: Float32List(0),
+        solidDepth: Float32List(0),
+        solidVertexInstanceIds: Int32List(0),
+        drawCalls: const <RenderDrawCall>[],
+      );
+    }
+
+    final view = _prepareView(size, scene);
+    final solid = _prepareScene(
+      scene,
+      view.m,
+      view.halfW,
+      view.halfH,
+      computeLighting: false,
+      collectInstanceIds: true,
+    );
+
+    final drawnVerts = scene.skin.rig.drawnVertexCount;
+    final bodyXY = Float32List(drawnVerts * 2)
+      ..setRange(0, drawnVerts * 2, _bodyXY);
+    final bodyDepth = Float32List(drawnVerts);
+    final weld = scene.skin.weld;
+    for (var dv = 0; dv < drawnVerts; dv++) {
+      bodyDepth[dv] = _skinDepth[weld[dv]];
+    }
+
+    final solidVerts = solid.vertCount;
+    final solidXY = solidVerts == 0
+        ? Float32List(0)
+        : (Float32List(solidVerts * 2)..setRange(0, solidVerts * 2, _solidXY));
+    final solidDepth = solidVerts == 0
+        ? Float32List(0)
+        : (Float32List(solidVerts)..setRange(0, solidVerts, _solidDepth));
+
+    final drawCalls = <RenderDrawCall>[];
+    _forEachDrawBand(solid.triCount, (isBody, idxSlice) {
+      drawCalls.add(
+        RenderDrawCall(
+          isBody: isBody,
+          indices: Uint16List.fromList(idxSlice),
+        ),
+      );
+    });
+
+    return RenderDrawOrder(
+      bodyXY: bodyXY,
+      bodyDepth: bodyDepth,
+      solidXY: solidXY,
+      solidDepth: solidDepth,
+      solidVertexInstanceIds: solid.instanceIds ?? Int32List(0),
+      drawCalls: drawCalls,
+    );
+  }
+
+  ({Float64List m, double halfW, double halfH}) _prepareView(
+    Size size,
+    RenderSceneData scene,
+  ) {
+    final ratio = size.height / size.width;
+    final vp = scene.camera.viewProjectionMatrix(ratio);
+    return (
+      m: vp.storage,
+      halfW: size.width * 0.5,
+      halfH: size.height * 0.5,
+    );
+  }
+
+  ({int vertCount, int triCount, Int32List? instanceIds}) _prepareScene(
+    RenderSceneData scene,
+    Float64List m,
+    double halfW,
+    double halfH, {
+    required bool computeLighting,
+    required bool collectInstanceIds,
+  }) {
+    // Compute camera-space depth range around target for 256-bucket quantization.
+    final minZ = math.max(0.1, scene.camera.distance - 2.5);
+    final maxZ = scene.camera.distance + 2.5;
+    final invZRange = (_depthBuckets - 1) / (maxZ - minZ);
+
+    _prepareBody(
+      scene,
+      m,
+      halfW,
+      halfH,
+      minZ,
+      invZRange,
+      computeLighting: computeLighting,
+    );
+    return _prepareSolids(
+      scene,
+      m,
+      halfW,
+      halfH,
+      minZ,
+      invZRange,
+      computeLighting: computeLighting,
+      collectInstanceIds: collectInstanceIds,
+    );
+  }
+
+  void _forEachDrawBand(
+    int solidTriCount,
+    void Function(bool isBody, Uint16List idxSlice) onDrawCall,
+  ) {
+    // Draw back-to-front in 16 interleaved depth bands so body & equipment sort cleanly.
+    for (var band = _depthBands - 1; band >= 0; band--) {
+      final bucketHigh = (band + 1) * _bucketsPerBand - 1;
+      final bucketLow = band * _bucketsPerBand;
+
+      // Body run for this band
+      final bodyStart = _bodyBucketOffsets[bucketHigh];
+      final bodyEnd =
+          _bodyBucketOffsets[bucketLow] + _bodyBucketCounts[bucketLow];
+      if (bodyEnd > bodyStart) {
+        onDrawCall(
+          true,
+          Uint16List.sublistView(
+            _bodySortedIdx,
+            bodyStart * 3,
+            bodyEnd * 3,
+          ),
+        );
       }
 
       // Solid equipment run for this band
@@ -113,25 +298,16 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         final solidEnd =
             _solidBucketOffsets[bucketLow] + _solidBucketCounts[bucketLow];
         if (solidEnd > solidStart) {
-          final idxSlice = Uint16List.sublistView(
-            _solidSortedIdx,
-            solidStart * 3,
-            solidEnd * 3,
+          onDrawCall(
+            false,
+            Uint16List.sublistView(
+              _solidSortedIdx,
+              solidStart * 3,
+              solidEnd * 3,
+            ),
           );
-          final verts = ui.Vertices.raw(
-            ui.VertexMode.triangles,
-            _solidXY,
-            colors: _solidColors,
-            indices: idxSlice,
-          );
-          canvas.drawVertices(verts, BlendMode.dst, solidPaint);
         }
       }
-    }
-
-    final waterY = scene.skin.clip.header.water;
-    if (waterY != null) {
-      _drawWater(canvas, waterY, m, halfW, halfH);
     }
   }
 
@@ -178,7 +354,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
           ],
         );
       canvas.drawOval(
-        Rect.fromCenter(center: center, width: radius * 2, height: math.max(2, math.min(rx, rz) * 2)),
+        Rect.fromCenter(
+          center: center,
+          width: radius * 2,
+          height: math.max(2, math.min(rx, rz) * 2),
+        ),
         paint,
       );
     }
@@ -214,8 +394,9 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     double halfW,
     double halfH,
     double minZ,
-    double invZRange,
-  ) {
+    double invZRange, {
+    required bool computeLighting,
+  }) {
     final skin = scene.skin;
     final rig = skin.rig;
     final skinVerts = rig.skinVertexCount;
@@ -225,10 +406,14 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     if (_skinScreenXY.length < skinVerts * 2) {
       _skinScreenXY = Float32List(skinVerts * 2);
       _skinDepth = Float32List(skinVerts);
+    }
+    if (computeLighting && _skinColors.length < skinVerts) {
       _skinColors = Int32List(skinVerts);
     }
     if (_bodyXY.length < drawnVerts * 2) {
       _bodyXY = Float32List(drawnVerts * 2);
+    }
+    if (computeLighting && _bodyUV.length < drawnVerts * 2) {
       _bodyUV = Float32List(drawnVerts * 2);
       _bodyColors = Int32List(drawnVerts);
     }
@@ -237,51 +422,65 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _bodySortedIdx = Uint16List(triCount * 3);
     }
 
-    // Cache pixel-space UV coordinates whenever rig or skin image size changes.
-    final img = scene.skinImage;
-    final imgW = img?.width ?? 1;
-    final imgH = img?.height ?? 1;
-    if (_cachedUvRigCount != drawnVerts ||
-        _cachedUvImgW != imgW ||
-        _cachedUvImgH != imgH) {
-      final rawUv = rig.uv;
-      final sx = imgW / 65535.0;
-      final sy = imgH / 65535.0;
-      for (var i = 0; i < drawnVerts; i++) {
-        _bodyUV[i * 2] = rawUv[i * 2] * sx;
-        _bodyUV[i * 2 + 1] = rawUv[i * 2 + 1] * sy;
-      }
-      _cachedUvRigCount = drawnVerts;
-      _cachedUvImgW = imgW;
-      _cachedUvImgH = imgH;
-    }
-
-    // Extract base body color & accent color in linear space.
-    final baseHex = scene.theme.bodyBaseColor?.toARGB32() ??
-        (skin.clip.header.colors.isNotEmpty
-            ? (0xFF000000 | skin.clip.header.colors[0])
-            : 0xFFBDC6C7);
-    final baseR = _srgbToLinear(((baseHex >> 16) & 0xFF) / 255.0);
-    final baseG = _srgbToLinear(((baseHex >> 8) & 0xFF) / 255.0);
-    final baseB = _srgbToLinear((baseHex & 0xFF) / 255.0);
-
-    final accentArgb = scene.accent.toARGB32();
-    final accR = _srgbToLinear(((accentArgb >> 16) & 0xFF) / 255.0);
-    final accG = _srgbToLinear(((accentArgb >> 8) & 0xFF) / 255.0);
-    final accB = _srgbToLinear((accentArgb & 0xFF) / 255.0);
-
-    final rimArgb = scene.theme.rimLight.toARGB32();
-    final rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
-    final rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
-    final rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
-
-    final paintGain = scene.isMistakeHighlight ? 1.0 : 1.0;
+    var baseR = 0.0;
+    var baseG = 0.0;
+    var baseB = 0.0;
+    var accR = 0.0;
+    var accG = 0.0;
+    var accB = 0.0;
+    var rimR = 0.0;
+    var rimG = 0.0;
+    var rimB = 0.0;
+    var eyeX = 0.0;
+    var eyeY = 0.0;
+    var eyeZ = 0.0;
+    const paintGain = 1.0;
     final paintMost = scene.isMistakeHighlight ? 0.88 : 0.8;
 
-    final eye = scene.camera.eye;
-    final eyeX = eye.x;
-    final eyeY = eye.y;
-    final eyeZ = eye.z;
+    if (computeLighting) {
+      // Cache pixel-space UV coordinates whenever rig or skin image size changes.
+      final img = scene.skinImage;
+      final imgW = img?.width ?? 1;
+      final imgH = img?.height ?? 1;
+      if (_cachedUvRigCount != drawnVerts ||
+          _cachedUvImgW != imgW ||
+          _cachedUvImgH != imgH) {
+        final rawUv = rig.uv;
+        final sx = imgW / 65535.0;
+        final sy = imgH / 65535.0;
+        for (var i = 0; i < drawnVerts; i++) {
+          _bodyUV[i * 2] = rawUv[i * 2] * sx;
+          _bodyUV[i * 2 + 1] = rawUv[i * 2 + 1] * sy;
+        }
+        _cachedUvRigCount = drawnVerts;
+        _cachedUvImgW = imgW;
+        _cachedUvImgH = imgH;
+      }
+
+      // Extract base body color & accent color in linear space.
+      final baseHex = scene.theme.bodyBaseColor?.toARGB32() ??
+          (skin.clip.header.colors.isNotEmpty
+              ? (0xFF000000 | skin.clip.header.colors[0])
+              : 0xFFBDC6C7);
+      baseR = _srgbToLinear(((baseHex >> 16) & 0xFF) / 255.0);
+      baseG = _srgbToLinear(((baseHex >> 8) & 0xFF) / 255.0);
+      baseB = _srgbToLinear((baseHex & 0xFF) / 255.0);
+
+      final accentArgb = scene.accent.toARGB32();
+      accR = _srgbToLinear(((accentArgb >> 16) & 0xFF) / 255.0);
+      accG = _srgbToLinear(((accentArgb >> 8) & 0xFF) / 255.0);
+      accB = _srgbToLinear((accentArgb & 0xFF) / 255.0);
+
+      final rimArgb = scene.theme.rimLight.toARGB32();
+      rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
+      rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
+      rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
+
+      final eye = scene.camera.eye;
+      eyeX = eye.x;
+      eyeY = eye.y;
+      eyeZ = eye.z;
+    }
 
     final pts = skin.points;
     final nrms = skin.normals;
@@ -303,20 +502,33 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _skinScreenXY[v * 2 + 1] = (0.5 - cy * 0.5) * halfH * 2.0;
       _skinDepth[v] = cw;
 
-      // Base color mixed with muscle/mistake paint
-      final rawP = v < paints.length ? (paints[v] * paintGain).clamp(0.0, 1.0) : 0.0;
-      final mixT = paintMost * rawP * rawP * (3.0 - 2.0 * rawP);
-      final cr = baseR + (accR - baseR) * mixT;
-      final cg = baseG + (accG - baseG) * mixT;
-      final cb = baseB + (accB - baseB) * mixT;
+      if (computeLighting) {
+        // Base color mixed with muscle/mistake paint
+        final rawP =
+            v < paints.length ? (paints[v] * paintGain).clamp(0.0, 1.0) : 0.0;
+        final mixT = paintMost * rawP * rawP * (3.0 - 2.0 * rawP);
+        final cr = baseR + (accR - baseR) * mixT;
+        final cg = baseG + (accG - baseG) * mixT;
+        final cb = baseB + (accB - baseB) * mixT;
 
-      _skinColors[v] = _shadeVertex(
-        px, py, pz,
-        nrms[v3], nrms[v3 + 1], nrms[v3 + 2],
-        eyeX, eyeY, eyeZ,
-        cr, cg, cb,
-        rimR, rimG, rimB,
-      );
+        _skinColors[v] = _shadeVertex(
+          px,
+          py,
+          pz,
+          nrms[v3],
+          nrms[v3 + 1],
+          nrms[v3 + 2],
+          eyeX,
+          eyeY,
+          eyeZ,
+          cr,
+          cg,
+          cb,
+          rimR,
+          rimG,
+          rimB,
+        );
+      }
     }
 
     // Scatter projected XY & colors to drawn vertices via weld.
@@ -325,7 +537,9 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       final sv = weld[dv];
       _bodyXY[dv * 2] = _skinScreenXY[sv * 2];
       _bodyXY[dv * 2 + 1] = _skinScreenXY[sv * 2 + 1];
-      _bodyColors[dv] = _skinColors[sv];
+      if (computeLighting) {
+        _bodyColors[dv] = _skinColors[sv];
+      }
     }
 
     // Backface cull + 256-bucket counting depth sort.
@@ -352,8 +566,10 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         continue;
       }
 
-      final avgZ = (_skinDepth[s0] + _skinDepth[s1] + _skinDepth[s2]) * (1.0 / 3.0);
-      final bucket = ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
+      final avgZ =
+          (_skinDepth[s0] + _skinDepth[s1] + _skinDepth[s2]) * (1.0 / 3.0);
+      final bucket =
+          ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
       _bodyTriBuckets[t] = bucket;
       _bodyBucketCounts[bucket]++;
     }
@@ -376,14 +592,16 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     }
   }
 
-  int _prepareSolids(
+  ({int vertCount, int triCount, Int32List? instanceIds}) _prepareSolids(
     RenderSceneData scene,
     Float64List m,
     double halfW,
     double halfH,
     double minZ,
-    double invZRange,
-  ) {
+    double invZRange, {
+    required bool computeLighting,
+    required bool collectInstanceIds,
+  }) {
     var totalVerts = 0;
     var totalTris = 0;
     for (final inst in scene.equipment) {
@@ -393,11 +611,19 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       totalVerts += vc;
       totalTris += inst.mesh.triangleCount;
     }
-    if (totalTris == 0) return 0;
+    if (totalTris == 0) {
+      return (
+        vertCount: 0,
+        triCount: 0,
+        instanceIds: collectInstanceIds ? Int32List(0) : null,
+      );
+    }
 
     if (_solidXY.length < totalVerts * 2) {
       _solidXY = Float32List(totalVerts * 2);
       _solidDepth = Float32List(totalVerts);
+    }
+    if (computeLighting && _solidColors.length < totalVerts) {
       _solidColors = Int32List(totalVerts);
     }
     if (_solidAllIdx.length < totalTris * 3) {
@@ -406,20 +632,31 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _solidSortedIdx = Uint16List(totalTris * 3);
     }
 
-    final rimArgb = scene.theme.rimLight.toARGB32();
-    final rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
-    final rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
-    final rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
+    final instanceIds = collectInstanceIds ? Int32List(totalVerts) : null;
 
-    final eye = scene.camera.eye;
-    final eyeX = eye.x;
-    final eyeY = eye.y;
-    final eyeZ = eye.z;
+    var rimR = 0.0;
+    var rimG = 0.0;
+    var rimB = 0.0;
+    var eyeX = 0.0;
+    var eyeY = 0.0;
+    var eyeZ = 0.0;
+    if (computeLighting) {
+      final rimArgb = scene.theme.rimLight.toARGB32();
+      rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
+      rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
+      rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
+
+      final eye = scene.camera.eye;
+      eyeX = eye.x;
+      eyeY = eye.y;
+      eyeZ = eye.z;
+    }
 
     var vertBase = 0;
     var triBase = 0;
 
-    for (final inst in scene.equipment) {
+    for (var instIdx = 0; instIdx < scene.equipment.length; instIdx++) {
+      final inst = scene.equipment[instIdx];
       if (!inst.transform.visible) continue;
       final mesh = inst.mesh;
       final vc = mesh.vertexCount;
@@ -429,8 +666,6 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       final pos = mesh.positions;
       final nrm = mesh.normals;
       final idx = mesh.indices;
-      final counts = mesh.header.counts;
-      final colors = mesh.header.colors;
 
       final qx = tr.rotation.x;
       final qy = tr.rotation.y;
@@ -446,16 +681,21 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       final ty = tr.position.y;
       final tz = tr.position.z;
 
-      // Map each vertex to its material group's color (last writer wins on shared verts).
-      final vertColor = Int32List(vc);
-      var groupStart = 0;
-      for (var g = 0; g < counts.length; g++) {
-        final col = g < colors.length ? colors[g] : 0xCCCCCC;
-        final groupEnd = math.min(groupStart + counts[g], idx.length);
-        for (var i = groupStart; i < groupEnd; i++) {
-          vertColor[idx[i]] = col;
+      Int32List? vertColor;
+      if (computeLighting) {
+        final counts = mesh.header.counts;
+        final colors = mesh.header.colors;
+        // Map each vertex to its material group's color (last writer wins on shared verts).
+        vertColor = Int32List(vc);
+        var groupStart = 0;
+        for (var g = 0; g < counts.length; g++) {
+          final col = g < colors.length ? colors[g] : 0xCCCCCC;
+          final groupEnd = math.min(groupStart + counts[g], idx.length);
+          for (var i = groupStart; i < groupEnd; i++) {
+            vertColor[idx[i]] = col;
+          }
+          groupStart = groupEnd;
         }
-        groupStart = groupEnd;
       }
 
       for (var v = 0; v < vc; v++) {
@@ -481,37 +721,52 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         _solidXY[gv * 2] = (cx * 0.5 + 0.5) * halfW * 2.0;
         _solidXY[gv * 2 + 1] = (0.5 - cy * 0.5) * halfH * 2.0;
         _solidDepth[gv] = cw;
-
-        // Rotate normal
-        final lnx = nrm[v3] * invSx;
-        final lny = nrm[v3 + 1] * invSy;
-        final lnz = nrm[v3 + 2] * invSz;
-        final nrx = qy * lnz - qz * lny + qw * lnx;
-        final nry = qz * lnx - qx * lnz + qw * lny;
-        final nrz = qx * lny - qy * lnx + qw * lnz;
-        var wnx = lnx + 2.0 * (qy * nrz - qz * nry);
-        var wny = lny + 2.0 * (qz * nrx - qx * nrz);
-        var wnz = lnz + 2.0 * (qx * nry - qy * nrx);
-        final nLen = math.sqrt(wnx * wnx + wny * wny + wnz * wnz);
-        if (nLen > 1e-6) {
-          final invN = 1.0 / nLen;
-          wnx *= invN;
-          wny *= invN;
-          wnz *= invN;
+        if (instanceIds != null) {
+          instanceIds[gv] = instIdx;
         }
 
-        final hex = vertColor[v];
-        final cr = _srgbToLinear(((hex >> 16) & 0xFF) / 255.0);
-        final cg = _srgbToLinear(((hex >> 8) & 0xFF) / 255.0);
-        final cb = _srgbToLinear((hex & 0xFF) / 255.0);
+        if (vertColor != null) {
+          // Rotate normal
+          final lnx = nrm[v3] * invSx;
+          final lny = nrm[v3 + 1] * invSy;
+          final lnz = nrm[v3 + 2] * invSz;
+          final nrx = qy * lnz - qz * lny + qw * lnx;
+          final nry = qz * lnx - qx * lnz + qw * lny;
+          final nrz = qx * lny - qy * lnx + qw * lnz;
+          var wnx = lnx + 2.0 * (qy * nrz - qz * nry);
+          var wny = lny + 2.0 * (qz * nrx - qx * nrz);
+          var wnz = lnz + 2.0 * (qx * nry - qy * nrx);
+          final nLen = math.sqrt(wnx * wnx + wny * wny + wnz * wnz);
+          if (nLen > 1e-6) {
+            final invN = 1.0 / nLen;
+            wnx *= invN;
+            wny *= invN;
+            wnz *= invN;
+          }
 
-        _solidColors[gv] = _shadeVertex(
-          wx, wy, wz,
-          wnx, wny, wnz,
-          eyeX, eyeY, eyeZ,
-          cr, cg, cb,
-          rimR, rimG, rimB,
-        );
+          final hex = vertColor[v];
+          final cr = _srgbToLinear(((hex >> 16) & 0xFF) / 255.0);
+          final cg = _srgbToLinear(((hex >> 8) & 0xFF) / 255.0);
+          final cb = _srgbToLinear((hex & 0xFF) / 255.0);
+
+          _solidColors[gv] = _shadeVertex(
+            wx,
+            wy,
+            wz,
+            wnx,
+            wny,
+            wnz,
+            eyeX,
+            eyeY,
+            eyeZ,
+            cr,
+            cg,
+            cb,
+            rimR,
+            rimG,
+            rimB,
+          );
+        }
       }
 
       final tc = mesh.triangleCount;
@@ -546,8 +801,10 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         continue;
       }
 
-      final avgZ = (_solidDepth[i0] + _solidDepth[i1] + _solidDepth[i2]) * (1.0 / 3.0);
-      final bucket = ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
+      final avgZ =
+          (_solidDepth[i0] + _solidDepth[i1] + _solidDepth[i2]) * (1.0 / 3.0);
+      final bucket =
+          ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
       _solidTriBuckets[t] = bucket;
       _solidBucketCounts[bucket]++;
     }
@@ -569,7 +826,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _solidSortedIdx[dst + 2] = _solidAllIdx[t3 + 2];
     }
 
-    return triBase;
+    return (vertCount: vertBase, triCount: triBase, instanceIds: instanceIds);
   }
 
   Paint _buildSkinPaint(ui.Image? image) {
@@ -600,7 +857,10 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     final invW = 1.0 / cw;
     final cx = (m[0] * x + m[4] * y + m[8] * z + m[12]) * invW;
     final cy = (m[1] * x + m[5] * y + m[9] * z + m[13]) * invW;
-    return Offset((cx * 0.5 + 0.5) * halfW * 2.0, (0.5 - cy * 0.5) * halfH * 2.0);
+    return Offset(
+      (cx * 0.5 + 0.5) * halfW * 2.0,
+      (0.5 - cy * 0.5) * halfH * 2.0,
+    );
   }
 
   /// Fast linear 3-lamp + hemisphere lighting matching reference `Shaders.kt`.
@@ -690,6 +950,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
   static double _srgbToLinear(double c) =>
       c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
 
-  static double _linearToSrgb(double c) =>
-      c <= 0.0031308 ? c * 12.92 : 1.055 * math.pow(c, 1.0 / 2.4).toDouble() - 0.055;
+  static double _linearToSrgb(double c) => c <= 0.0031308
+      ? c * 12.92
+      : 1.055 * math.pow(c, 1.0 / 2.4).toDouble() - 0.055;
 }
