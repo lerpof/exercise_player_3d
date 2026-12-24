@@ -1,0 +1,695 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
+import 'package:flutter/painting.dart';
+import 'package:vector_math/vector_math_64.dart';
+
+/// Pure Flutter [ExerciseRenderer] backed by `Canvas.drawVertices`, GPU-sampled
+/// skin `ImageShader` modulation, per-vertex 3-lamp studio lighting, and O(N)
+/// 16-band + 256-bucket depth sorting.
+class CanvasExerciseRenderer extends ExerciseRenderer {
+  static const int _depthBuckets = 256;
+  static const int _depthBands = 16;
+  static const int _bucketsPerBand = _depthBuckets ~/ _depthBands;
+
+  // Normalized light directions matching reference Shaders.kt
+  static final Vector3 _lKey = Vector3(-2.5, 5, 3.5)..normalize();
+  static final Vector3 _lRim = Vector3(2, 2, -3)..normalize();
+  static final Vector3 _lFill = Vector3(1, 0, 2)..normalize();
+
+  // Reusable per-frame typed buffers (avoid per-frame GC allocations).
+  Float32List _skinScreenXY = Float32List(0);
+  Float32List _skinDepth = Float32List(0);
+  Int32List _skinColors = Int32List(0);
+
+  Float32List _bodyXY = Float32List(0);
+  Float32List _bodyUV = Float32List(0);
+  Int32List _bodyColors = Int32List(0);
+  int _cachedUvRigCount = -1;
+  int _cachedUvImgW = -1;
+  int _cachedUvImgH = -1;
+
+  Float32List _solidXY = Float32List(0);
+  Float32List _solidDepth = Float32List(0);
+  Int32List _solidColors = Int32List(0);
+
+  // Depth bucket tables for body and solid triangles.
+  final Int32List _bodyBucketCounts = Int32List(_depthBuckets);
+  final Int32List _bodyBucketOffsets = Int32List(_depthBuckets);
+  final Int32List _solidBucketCounts = Int32List(_depthBuckets);
+  final Int32List _solidBucketOffsets = Int32List(_depthBuckets);
+
+  Uint16List _bodyTriBuckets = Uint16List(0);
+  Uint16List _bodySortedIdx = Uint16List(0);
+
+  Uint16List _solidAllIdx = Uint16List(0);
+  Uint16List _solidTriBuckets = Uint16List(0);
+  Uint16List _solidSortedIdx = Uint16List(0);
+
+  ui.Image? _cachedShaderImage;
+  ui.ImageShader? _cachedShader;
+
+  @override
+  void render(Canvas canvas, Size size, RenderSceneData scene) {
+    if (size.width <= 0 || size.height <= 0) return;
+
+    _drawBackdrop(canvas, size, scene);
+
+    final ratio = size.height / size.width;
+    final vp = scene.camera.viewProjectionMatrix(ratio);
+    final m = vp.storage;
+    final halfW = size.width * 0.5;
+    final halfH = size.height * 0.5;
+
+    if (scene.skin.clip.header.water == null &&
+        scene.skin.clip.header.shadows.isNotEmpty) {
+      _drawShadows(canvas, size, scene, m, halfW, halfH);
+    }
+
+    // Compute camera-space depth range around target for 256-bucket quantization.
+    final minZ = math.max(0.1, scene.camera.distance - 2.5);
+    final maxZ = scene.camera.distance + 2.5;
+    final invZRange = (_depthBuckets - 1) / (maxZ - minZ);
+
+    _prepareBody(scene, m, halfW, halfH, minZ, invZRange);
+    final solidTriCount = _prepareSolids(scene, m, halfW, halfH, minZ, invZRange);
+
+    final skinPaint = _buildSkinPaint(scene.skinImage);
+    final solidPaint = Paint();
+
+    // Draw back-to-front in 16 interleaved depth bands so body & equipment sort cleanly.
+    for (var band = _depthBands - 1; band >= 0; band--) {
+      final bucketHigh = (band + 1) * _bucketsPerBand - 1;
+      final bucketLow = band * _bucketsPerBand;
+
+      // Body run for this band
+      final bodyStart = _bodyBucketOffsets[bucketHigh];
+      final bodyEnd = _bodyBucketOffsets[bucketLow] + _bodyBucketCounts[bucketLow];
+      if (bodyEnd > bodyStart) {
+        final idxSlice = Uint16List.sublistView(
+          _bodySortedIdx,
+          bodyStart * 3,
+          bodyEnd * 3,
+        );
+        final verts = ui.Vertices.raw(
+          ui.VertexMode.triangles,
+          _bodyXY,
+          textureCoordinates: scene.skinImage != null ? _bodyUV : null,
+          colors: _bodyColors,
+          indices: idxSlice,
+        );
+        canvas.drawVertices(
+          verts,
+          scene.skinImage != null ? BlendMode.modulate : BlendMode.dst,
+          skinPaint,
+        );
+      }
+
+      // Solid equipment run for this band
+      if (solidTriCount > 0) {
+        final solidStart = _solidBucketOffsets[bucketHigh];
+        final solidEnd =
+            _solidBucketOffsets[bucketLow] + _solidBucketCounts[bucketLow];
+        if (solidEnd > solidStart) {
+          final idxSlice = Uint16List.sublistView(
+            _solidSortedIdx,
+            solidStart * 3,
+            solidEnd * 3,
+          );
+          final verts = ui.Vertices.raw(
+            ui.VertexMode.triangles,
+            _solidXY,
+            colors: _solidColors,
+            indices: idxSlice,
+          );
+          canvas.drawVertices(verts, BlendMode.dst, solidPaint);
+        }
+      }
+    }
+
+    final waterY = scene.skin.clip.header.water;
+    if (waterY != null) {
+      _drawWater(canvas, waterY, m, halfW, halfH);
+    }
+  }
+
+  void _drawBackdrop(Canvas canvas, Size size, RenderSceneData scene) {
+    final rect = Offset.zero & size;
+    final paint = Paint()
+      ..shader = ui.Gradient.radial(
+        Offset(size.width * 0.5, size.height * 0.48),
+        math.max(size.width, size.height) * 0.72,
+        [scene.theme.halo, scene.theme.middle, scene.theme.edge],
+        const [0.0, 0.62, 1.0],
+      );
+    canvas.drawRect(rect, paint);
+  }
+
+  void _drawShadows(
+    Canvas canvas,
+    Size size,
+    RenderSceneData scene,
+    Float64List m,
+    double halfW,
+    double halfH,
+  ) {
+    final baseColor = scene.theme.shadowColor;
+    for (final s in scene.skin.clip.header.shadows) {
+      final center = _project(s.x, 0, s.z, m, halfW, halfH);
+      if (center == null) continue;
+      final edgeX = _project(s.x + s.radius, 0, s.z, m, halfW, halfH);
+      final edgeZ = _project(s.x, 0, s.z + s.radius, m, halfW, halfH);
+      if (edgeX == null || edgeZ == null) continue;
+
+      final rx = (edgeX - center).distance;
+      final rz = (edgeZ - center).distance;
+      final radius = math.max(rx, rz);
+      if (radius < 1.0) continue;
+
+      final paint = Paint()
+        ..shader = ui.Gradient.radial(
+          center,
+          radius,
+          [
+            baseColor.withValues(alpha: (s.opacity * 2.2).clamp(0.0, 0.55)),
+            baseColor.withValues(alpha: 0),
+          ],
+        );
+      canvas.drawOval(
+        Rect.fromCenter(center: center, width: radius * 2, height: math.max(2, math.min(rx, rz) * 2)),
+        paint,
+      );
+    }
+  }
+
+  void _drawWater(
+    Canvas canvas,
+    double y,
+    Float64List m,
+    double halfW,
+    double halfH,
+  ) {
+    final p0 = _project(-0.8, y, -1.65, m, halfW, halfH);
+    final p1 = _project(0.8, y, -1.65, m, halfW, halfH);
+    final p2 = _project(0.8, y, 1.65, m, halfW, halfH);
+    final p3 = _project(-0.8, y, 1.65, m, halfW, halfH);
+    if (p0 == null || p1 == null || p2 == null || p3 == null) return;
+    final path = Path()
+      ..moveTo(p0.dx, p0.dy)
+      ..lineTo(p1.dx, p1.dy)
+      ..lineTo(p2.dx, p2.dy)
+      ..lineTo(p3.dx, p3.dy)
+      ..close();
+    canvas.drawPath(
+      path,
+      Paint()..color = const Color.fromRGBO(74, 163, 217, 0.32),
+    );
+  }
+
+  void _prepareBody(
+    RenderSceneData scene,
+    Float64List m,
+    double halfW,
+    double halfH,
+    double minZ,
+    double invZRange,
+  ) {
+    final skin = scene.skin;
+    final rig = skin.rig;
+    final skinVerts = rig.skinVertexCount;
+    final drawnVerts = rig.drawnVertexCount;
+    final triCount = skin.indices.length ~/ 3;
+
+    if (_skinScreenXY.length < skinVerts * 2) {
+      _skinScreenXY = Float32List(skinVerts * 2);
+      _skinDepth = Float32List(skinVerts);
+      _skinColors = Int32List(skinVerts);
+    }
+    if (_bodyXY.length < drawnVerts * 2) {
+      _bodyXY = Float32List(drawnVerts * 2);
+      _bodyUV = Float32List(drawnVerts * 2);
+      _bodyColors = Int32List(drawnVerts);
+    }
+    if (_bodyTriBuckets.length < triCount) {
+      _bodyTriBuckets = Uint16List(triCount);
+      _bodySortedIdx = Uint16List(triCount * 3);
+    }
+
+    // Cache pixel-space UV coordinates whenever rig or skin image size changes.
+    final img = scene.skinImage;
+    final imgW = img?.width ?? 1;
+    final imgH = img?.height ?? 1;
+    if (_cachedUvRigCount != drawnVerts ||
+        _cachedUvImgW != imgW ||
+        _cachedUvImgH != imgH) {
+      final rawUv = rig.uv;
+      final sx = imgW / 65535.0;
+      final sy = imgH / 65535.0;
+      for (var i = 0; i < drawnVerts; i++) {
+        _bodyUV[i * 2] = rawUv[i * 2] * sx;
+        _bodyUV[i * 2 + 1] = rawUv[i * 2 + 1] * sy;
+      }
+      _cachedUvRigCount = drawnVerts;
+      _cachedUvImgW = imgW;
+      _cachedUvImgH = imgH;
+    }
+
+    // Extract base body color & accent color in linear space.
+    final baseHex = scene.theme.bodyBaseColor?.toARGB32() ??
+        (skin.clip.header.colors.isNotEmpty
+            ? (0xFF000000 | skin.clip.header.colors[0])
+            : 0xFFBDC6C7);
+    final baseR = _srgbToLinear(((baseHex >> 16) & 0xFF) / 255.0);
+    final baseG = _srgbToLinear(((baseHex >> 8) & 0xFF) / 255.0);
+    final baseB = _srgbToLinear((baseHex & 0xFF) / 255.0);
+
+    final accentArgb = scene.accent.toARGB32();
+    final accR = _srgbToLinear(((accentArgb >> 16) & 0xFF) / 255.0);
+    final accG = _srgbToLinear(((accentArgb >> 8) & 0xFF) / 255.0);
+    final accB = _srgbToLinear((accentArgb & 0xFF) / 255.0);
+
+    final rimArgb = scene.theme.rimLight.toARGB32();
+    final rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
+    final rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
+    final rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
+
+    final paintGain = scene.isMistakeHighlight ? 1.0 : 1.0;
+    final paintMost = scene.isMistakeHighlight ? 0.88 : 0.8;
+
+    final eye = scene.camera.eye;
+    final eyeX = eye.x;
+    final eyeY = eye.y;
+    final eyeZ = eye.z;
+
+    final pts = skin.points;
+    final nrms = skin.normals;
+    final paints = scene.paintWeights;
+
+    // Project and light each seamless skin vertex once (~22k instead of ~41k).
+    for (var v = 0; v < skinVerts; v++) {
+      final v3 = v * 3;
+      final px = pts[v3];
+      final py = pts[v3 + 1];
+      final pz = pts[v3 + 2];
+
+      final cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
+      final invW = cw.abs() > 1e-6 ? 1.0 / cw : 1.0;
+      final cx = (m[0] * px + m[4] * py + m[8] * pz + m[12]) * invW;
+      final cy = (m[1] * px + m[5] * py + m[9] * pz + m[13]) * invW;
+
+      _skinScreenXY[v * 2] = (cx * 0.5 + 0.5) * halfW * 2.0;
+      _skinScreenXY[v * 2 + 1] = (0.5 - cy * 0.5) * halfH * 2.0;
+      _skinDepth[v] = cw;
+
+      // Base color mixed with muscle/mistake paint
+      final rawP = v < paints.length ? (paints[v] * paintGain).clamp(0.0, 1.0) : 0.0;
+      final mixT = paintMost * rawP * rawP * (3.0 - 2.0 * rawP);
+      final cr = baseR + (accR - baseR) * mixT;
+      final cg = baseG + (accG - baseG) * mixT;
+      final cb = baseB + (accB - baseB) * mixT;
+
+      _skinColors[v] = _shadeVertex(
+        px, py, pz,
+        nrms[v3], nrms[v3 + 1], nrms[v3 + 2],
+        eyeX, eyeY, eyeZ,
+        cr, cg, cb,
+        rimR, rimG, rimB,
+      );
+    }
+
+    // Scatter projected XY & colors to drawn vertices via weld.
+    final weld = skin.weld;
+    for (var dv = 0; dv < drawnVerts; dv++) {
+      final sv = weld[dv];
+      _bodyXY[dv * 2] = _skinScreenXY[sv * 2];
+      _bodyXY[dv * 2 + 1] = _skinScreenXY[sv * 2 + 1];
+      _bodyColors[dv] = _skinColors[sv];
+    }
+
+    // Backface cull + 256-bucket counting depth sort.
+    _bodyBucketCounts.fillRange(0, _depthBuckets, 0);
+    final idx = skin.indices;
+    final tris = skin.triangles;
+
+    for (var t = 0; t < triCount; t++) {
+      final t3 = t * 3;
+      final s0 = tris[t3];
+      final s1 = tris[t3 + 1];
+      final s2 = tris[t3 + 2];
+
+      final x0 = _skinScreenXY[s0 * 2];
+      final y0 = _skinScreenXY[s0 * 2 + 1];
+      final x1 = _skinScreenXY[s1 * 2];
+      final y1 = _skinScreenXY[s1 * 2 + 1];
+      final x2 = _skinScreenXY[s2 * 2];
+      final y2 = _skinScreenXY[s2 * 2 + 1];
+
+      // Screen-space signed area (Y points down -> front-facing CCW in 3D is <= 0).
+      if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) >= 0) {
+        _bodyTriBuckets[t] = 0xFFFF;
+        continue;
+      }
+
+      final avgZ = (_skinDepth[s0] + _skinDepth[s1] + _skinDepth[s2]) * (1.0 / 3.0);
+      final bucket = ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
+      _bodyTriBuckets[t] = bucket;
+      _bodyBucketCounts[bucket]++;
+    }
+
+    var acc = 0;
+    for (var b = _depthBuckets - 1; b >= 0; b--) {
+      _bodyBucketOffsets[b] = acc;
+      acc += _bodyBucketCounts[b];
+    }
+
+    final cursor = Int32List.fromList(_bodyBucketOffsets);
+    for (var t = 0; t < triCount; t++) {
+      final bucket = _bodyTriBuckets[t];
+      if (bucket == 0xFFFF) continue;
+      final dst = cursor[bucket]++ * 3;
+      final t3 = t * 3;
+      _bodySortedIdx[dst] = idx[t3];
+      _bodySortedIdx[dst + 1] = idx[t3 + 1];
+      _bodySortedIdx[dst + 2] = idx[t3 + 2];
+    }
+  }
+
+  int _prepareSolids(
+    RenderSceneData scene,
+    Float64List m,
+    double halfW,
+    double halfH,
+    double minZ,
+    double invZRange,
+  ) {
+    var totalVerts = 0;
+    var totalTris = 0;
+    for (final inst in scene.equipment) {
+      if (!inst.transform.visible) continue;
+      final vc = inst.mesh.vertexCount;
+      if (totalVerts + vc > 65535) break;
+      totalVerts += vc;
+      totalTris += inst.mesh.triangleCount;
+    }
+    if (totalTris == 0) return 0;
+
+    if (_solidXY.length < totalVerts * 2) {
+      _solidXY = Float32List(totalVerts * 2);
+      _solidDepth = Float32List(totalVerts);
+      _solidColors = Int32List(totalVerts);
+    }
+    if (_solidAllIdx.length < totalTris * 3) {
+      _solidAllIdx = Uint16List(totalTris * 3);
+      _solidTriBuckets = Uint16List(totalTris);
+      _solidSortedIdx = Uint16List(totalTris * 3);
+    }
+
+    final rimArgb = scene.theme.rimLight.toARGB32();
+    final rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
+    final rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
+    final rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
+
+    final eye = scene.camera.eye;
+    final eyeX = eye.x;
+    final eyeY = eye.y;
+    final eyeZ = eye.z;
+
+    var vertBase = 0;
+    var triBase = 0;
+
+    for (final inst in scene.equipment) {
+      if (!inst.transform.visible) continue;
+      final mesh = inst.mesh;
+      final vc = mesh.vertexCount;
+      if (vertBase + vc > 65535) break;
+
+      final tr = inst.transform;
+      final pos = mesh.positions;
+      final nrm = mesh.normals;
+      final idx = mesh.indices;
+      final counts = mesh.header.counts;
+      final colors = mesh.header.colors;
+
+      final qx = tr.rotation.x;
+      final qy = tr.rotation.y;
+      final qz = tr.rotation.z;
+      final qw = tr.rotation.w;
+      final sx = tr.scale.x;
+      final sy = tr.scale.y;
+      final sz = tr.scale.z;
+      final invSx = sx.abs() > 1e-6 ? 1.0 / sx : 1.0;
+      final invSy = sy.abs() > 1e-6 ? 1.0 / sy : 1.0;
+      final invSz = sz.abs() > 1e-6 ? 1.0 / sz : 1.0;
+      final tx = tr.position.x;
+      final ty = tr.position.y;
+      final tz = tr.position.z;
+
+      // Map each vertex to its material group's color (last writer wins on shared verts).
+      final vertColor = Int32List(vc);
+      var groupStart = 0;
+      for (var g = 0; g < counts.length; g++) {
+        final col = g < colors.length ? colors[g] : 0xCCCCCC;
+        final groupEnd = math.min(groupStart + counts[g], idx.length);
+        for (var i = groupStart; i < groupEnd; i++) {
+          vertColor[idx[i]] = col;
+        }
+        groupStart = groupEnd;
+      }
+
+      for (var v = 0; v < vc; v++) {
+        final v3 = v * 3;
+        final lx = pos[v3] * sx;
+        final ly = pos[v3 + 1] * sy;
+        final lz = pos[v3 + 2] * sz;
+
+        // Rotate local position by q: p + 2 * cross(q.xyz, cross(q.xyz, p) + qw * p)
+        final rx = qy * lz - qz * ly + qw * lx;
+        final ry = qz * lx - qx * lz + qw * ly;
+        final rz = qx * ly - qy * lx + qw * lz;
+        final wx = lx + 2.0 * (qy * rz - qz * ry) + tx;
+        final wy = ly + 2.0 * (qz * rx - qx * rz) + ty;
+        final wz = lz + 2.0 * (qx * ry - qy * rx) + tz;
+
+        final cw = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
+        final invW = cw.abs() > 1e-6 ? 1.0 / cw : 1.0;
+        final cx = (m[0] * wx + m[4] * wy + m[8] * wz + m[12]) * invW;
+        final cy = (m[1] * wx + m[5] * wy + m[9] * wz + m[13]) * invW;
+
+        final gv = vertBase + v;
+        _solidXY[gv * 2] = (cx * 0.5 + 0.5) * halfW * 2.0;
+        _solidXY[gv * 2 + 1] = (0.5 - cy * 0.5) * halfH * 2.0;
+        _solidDepth[gv] = cw;
+
+        // Rotate normal
+        final lnx = nrm[v3] * invSx;
+        final lny = nrm[v3 + 1] * invSy;
+        final lnz = nrm[v3 + 2] * invSz;
+        final nrx = qy * lnz - qz * lny + qw * lnx;
+        final nry = qz * lnx - qx * lnz + qw * lny;
+        final nrz = qx * lny - qy * lnx + qw * lnz;
+        var wnx = lnx + 2.0 * (qy * nrz - qz * nry);
+        var wny = lny + 2.0 * (qz * nrx - qx * nrz);
+        var wnz = lnz + 2.0 * (qx * nry - qy * nrx);
+        final nLen = math.sqrt(wnx * wnx + wny * wny + wnz * wnz);
+        if (nLen > 1e-6) {
+          final invN = 1.0 / nLen;
+          wnx *= invN;
+          wny *= invN;
+          wnz *= invN;
+        }
+
+        final hex = vertColor[v];
+        final cr = _srgbToLinear(((hex >> 16) & 0xFF) / 255.0);
+        final cg = _srgbToLinear(((hex >> 8) & 0xFF) / 255.0);
+        final cb = _srgbToLinear((hex & 0xFF) / 255.0);
+
+        _solidColors[gv] = _shadeVertex(
+          wx, wy, wz,
+          wnx, wny, wnz,
+          eyeX, eyeY, eyeZ,
+          cr, cg, cb,
+          rimR, rimG, rimB,
+        );
+      }
+
+      final tc = mesh.triangleCount;
+      for (var t = 0; t < tc; t++) {
+        final dst = (triBase + t) * 3;
+        final src = t * 3;
+        _solidAllIdx[dst] = vertBase + idx[src];
+        _solidAllIdx[dst + 1] = vertBase + idx[src + 1];
+        _solidAllIdx[dst + 2] = vertBase + idx[src + 2];
+      }
+
+      vertBase += vc;
+      triBase += tc;
+    }
+
+    _solidBucketCounts.fillRange(0, _depthBuckets, 0);
+    for (var t = 0; t < triBase; t++) {
+      final t3 = t * 3;
+      final i0 = _solidAllIdx[t3];
+      final i1 = _solidAllIdx[t3 + 1];
+      final i2 = _solidAllIdx[t3 + 2];
+
+      final x0 = _solidXY[i0 * 2];
+      final y0 = _solidXY[i0 * 2 + 1];
+      final x1 = _solidXY[i1 * 2];
+      final y1 = _solidXY[i1 * 2 + 1];
+      final x2 = _solidXY[i2 * 2];
+      final y2 = _solidXY[i2 * 2 + 1];
+
+      if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) >= 0) {
+        _solidTriBuckets[t] = 0xFFFF;
+        continue;
+      }
+
+      final avgZ = (_solidDepth[i0] + _solidDepth[i1] + _solidDepth[i2]) * (1.0 / 3.0);
+      final bucket = ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
+      _solidTriBuckets[t] = bucket;
+      _solidBucketCounts[bucket]++;
+    }
+
+    var acc = 0;
+    for (var b = _depthBuckets - 1; b >= 0; b--) {
+      _solidBucketOffsets[b] = acc;
+      acc += _solidBucketCounts[b];
+    }
+
+    final cursor = Int32List.fromList(_solidBucketOffsets);
+    for (var t = 0; t < triBase; t++) {
+      final bucket = _solidTriBuckets[t];
+      if (bucket == 0xFFFF) continue;
+      final dst = cursor[bucket]++ * 3;
+      final t3 = t * 3;
+      _solidSortedIdx[dst] = _solidAllIdx[t3];
+      _solidSortedIdx[dst + 1] = _solidAllIdx[t3 + 1];
+      _solidSortedIdx[dst + 2] = _solidAllIdx[t3 + 2];
+    }
+
+    return triBase;
+  }
+
+  Paint _buildSkinPaint(ui.Image? image) {
+    if (image == null) return Paint();
+    if (!identical(_cachedShaderImage, image)) {
+      _cachedShaderImage = image;
+      _cachedShader = ui.ImageShader(
+        image,
+        TileMode.clamp,
+        TileMode.clamp,
+        Matrix4.identity().storage,
+        filterQuality: FilterQuality.medium,
+      );
+    }
+    return Paint()..shader = _cachedShader;
+  }
+
+  static Offset? _project(
+    double x,
+    double y,
+    double z,
+    Float64List m,
+    double halfW,
+    double halfH,
+  ) {
+    final cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (cw <= 1e-4) return null;
+    final invW = 1.0 / cw;
+    final cx = (m[0] * x + m[4] * y + m[8] * z + m[12]) * invW;
+    final cy = (m[1] * x + m[5] * y + m[9] * z + m[13]) * invW;
+    return Offset((cx * 0.5 + 0.5) * halfW * 2.0, (0.5 - cy * 0.5) * halfH * 2.0);
+  }
+
+  /// Fast linear 3-lamp + hemisphere lighting matching reference `Shaders.kt`.
+  static int _shadeVertex(
+    double px,
+    double py,
+    double pz,
+    double nx,
+    double ny,
+    double nz,
+    double eyeX,
+    double eyeY,
+    double eyeZ,
+    double cr,
+    double cg,
+    double cb,
+    double rimR,
+    double rimG,
+    double rimB,
+  ) {
+    // Hemisphere sky ambient
+    final hemi = 0.5 * ny + 0.5;
+    final skyR = (0.485 + (1.0 - 0.485) * hemi) * (1.5 / math.pi);
+    final skyG = (0.546 + (1.0 - 0.546) * hemi) * (1.5 / math.pi);
+    final skyB = (0.624 + (1.0 - 0.624) * hemi) * (1.5 / math.pi);
+
+    var r = cr * skyR;
+    var g = cg * skyG;
+    var b = cb * skyB;
+
+    // View direction for subtle Blinn-Phong specular highlight
+    var vx = eyeX - px;
+    var vy = eyeY - py;
+    var vz = eyeZ - pz;
+    final vLen = math.sqrt(vx * vx + vy * vy + vz * vz);
+    if (vLen > 1e-6) {
+      final invV = 1.0 / vLen;
+      vx *= invV;
+      vy *= invV;
+      vz *= invV;
+    }
+
+    // Key lamp (intensity 2.0)
+    final nlKey = nx * _lKey.x + ny * _lKey.y + nz * _lKey.z;
+    if (nlKey > 0) {
+      final diff = nlKey * (2.0 / math.pi);
+      final hx = _lKey.x + vx;
+      final hy = _lKey.y + vy;
+      final hz = _lKey.z + vz;
+      final hLen = math.sqrt(hx * hx + hy * hy + hz * hz);
+      var spec = 0.0;
+      if (hLen > 1e-6) {
+        final nh = math.max(0, (nx * hx + ny * hy + nz * hz) / hLen);
+        final nh2 = nh * nh;
+        final nh4 = nh2 * nh2;
+        spec = nh4 * nh4 * 0.14 * nlKey;
+      }
+      r += cr * diff + spec;
+      g += cg * diff + spec;
+      b += cb * diff + spec;
+    }
+
+    // Rim lamp
+    final nlRim = nx * _lRim.x + ny * _lRim.y + nz * _lRim.z;
+    if (nlRim > 0) {
+      final f = nlRim * (1.0 / math.pi);
+      r += cr * f * rimR;
+      g += cg * f * rimG;
+      b += cb * f * rimB;
+    }
+
+    // Fill lamp (intensity 0.45)
+    final nlFill = nx * _lFill.x + ny * _lFill.y + nz * _lFill.z;
+    if (nlFill > 0) {
+      final f = nlFill * (0.45 / math.pi);
+      r += cr * f;
+      g += cg * f;
+      b += cb * f;
+    }
+
+    final ir = (_linearToSrgb(r.clamp(0.0, 1.0)) * 255.0).round().clamp(0, 255);
+    final ig = (_linearToSrgb(g.clamp(0.0, 1.0)) * 255.0).round().clamp(0, 255);
+    final ib = (_linearToSrgb(b.clamp(0.0, 1.0)) * 255.0).round().clamp(0, 255);
+    return 0xFF000000 | (ir << 16) | (ig << 8) | ib;
+  }
+
+  static double _srgbToLinear(double c) =>
+      c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+  static double _linearToSrgb(double c) =>
+      c <= 0.0031308 ? c * 12.92 : 1.055 * math.pow(c, 1.0 / 2.4).toDouble() - 0.055;
+}
