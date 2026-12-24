@@ -670,11 +670,12 @@ ExerciseSceneAssets _buildOffCenterOcclusionAssets({
   final indices = Uint16List.fromList([0, 1, 2]);
   final spans = Uint8List.fromList([1, 1, 1]);
   final bones = Uint8List.fromList([0, 0, 0]);
-  // Body triangle in upper-right quadrant at z=0.0.
+  // Tilted body triangle in upper-right quadrant whose avgZ (-0.083) sorts
+  // before equipment (z=0.0) while its lower apex (z=+0.25) sits in front.
   final bind = Float32List.fromList([
-    0.02, 0.02, 0.0, 1.0, //
-    0.58, 0.02, 0.0, 1.0, //
-    0.30, 0.50, 0.0, 1.0, //
+    0.14, 0.32, -0.25, 1.0, //
+    0.30, 0.05, 0.25, 1.0, //
+    0.46, 0.32, -0.25, 1.0, //
   ]);
   final rigBuilder = BytesBuilder();
   final rigLayout = <String, List<int>>{};
@@ -706,12 +707,11 @@ ExerciseSceneAssets _buildOffCenterOcclusionAssets({
     binary: rigBin,
   );
 
-  // Tilted equipment triangle in upper-right quadrant whose avgZ (+0.083)
-  // sorts after body (z=0.0) while its lower apex (z=-0.25) sits behind body.
+  // Flat equipment triangle in upper-right quadrant at z=0.0.
   final pos = Float32List.fromList([
-    0.14, 0.32, 0.25, //
-    0.30, 0.05, -0.25, //
-    0.46, 0.32, 0.25, //
+    0.02, 0.02, 0.0, //
+    0.58, 0.02, 0.0, //
+    0.30, 0.50, 0.0, //
   ]);
   final nrm = Float32List.fromList([0, 0, 1, 0, 0, 1, 0, 0, 1]);
   final eqBuilder = BytesBuilder();

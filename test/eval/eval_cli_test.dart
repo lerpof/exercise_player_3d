@@ -782,15 +782,18 @@ void main() {
 ({String json, Uint8List bin, String sha256Hex}) _buildZPlaneRig({
   required double z,
 }) {
+  // Lies on z = -2.0 * y (collinear/zero-area from +X), with avgZ = -0.133 < 0.0
+  // so painter's algorithm sorts body before z = 0 equipment while y < 0
+  // extends in front of equipment (up to z = +0.80).
   final weld = Uint16List.fromList([0, 1, 2]);
   final uv = Uint16List.fromList([0, 0, 65535, 0, 32768, 65535]);
   final indices = Uint16List.fromList([0, 1, 2]);
   final spans = Uint8List.fromList([1, 1, 1]);
   final bones = Uint8List.fromList([0, 0, 0]);
   final bind = Float32List.fromList([
-    -0.45, -0.45, z, 1.0, //
-    0.45, -0.45, z, 1.0, //
-    0.0, 0.45, z, 1.0, //
+    -0.38, 0.30, z - 0.60, 1.0, //
+    0.0, -0.40, z + 0.80, 1.0, //
+    0.38, 0.30, z - 0.60, 1.0, //
   ]);
 
   final builder = BytesBuilder();
@@ -824,13 +827,11 @@ void main() {
 }
 
 ({String json, Uint8List bin}) _buildTiltedZPlaneEquipment() {
-  // Lies on z = -2.0 * y (collinear/zero-area from +X), with avgZ = +0.133 > 0.0
-  // so painter's algorithm sorts it after the z = 0 body while y > 0 dips
-  // behind the body (down to z = -0.80).
+  // Flat equipment on z = 0.0 (collinear/zero-area from +X).
   final positions = Float32List.fromList([
-    -0.38, -0.30, 0.60, //
-    0.38, -0.30, 0.60, //
-    0.0, 0.40, -0.80, //
+    -0.45, -0.45, 0.0, //
+    0.45, -0.45, 0.0, //
+    0.0, 0.45, 0.0, //
   ]);
   final normals = Float32List.fromList([
     0, 0, 1, //
