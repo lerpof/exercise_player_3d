@@ -900,5 +900,70 @@ void main() {
       expect(md, contains('`bench-press`'));
       expect(md, contains('Showing 3 of 4 flagged clips.'));
     });
+
+    test(
+        'AnimationAnomaly and ValidationThresholds JSON round-trip preserves viewpoint and occlusion thresholds',
+        () {
+      const anomaly = AnimationAnomaly(
+        kind: AnomalyKind.bodyEquipmentOcclusion,
+        severity: AnomalySeverity.error,
+        mode: 'good',
+        frame: 15,
+        metric: 0.042,
+        threshold: 0.015,
+        detail: 'view=front body/equipment bleed',
+        affectedCount: 120,
+        viewpoint: 'front',
+      );
+      final copied = anomaly.copyWith(affectedCount: 240);
+      expect(copied.viewpoint, 'front');
+      expect(copied.affectedCount, 240);
+
+      final anomalyJson = anomaly.toJson();
+      expect(anomalyJson['viewpoint'], 'front');
+      final restoredAnomaly = AnimationAnomaly.fromJson(anomalyJson);
+      expect(restoredAnomaly.kind, AnomalyKind.bodyEquipmentOcclusion);
+      expect(restoredAnomaly.viewpoint, 'front');
+      expect(restoredAnomaly.affectedCount, 120);
+
+      const noViewpoint = AnimationAnomaly(
+        kind: AnomalyKind.equipmentSelfOcclusion,
+        severity: AnomalySeverity.warning,
+        mode: 'flare',
+        frame: 0,
+        metric: 0.008,
+        threshold: 0.005,
+        detail: 'self overlap',
+      );
+      expect(noViewpoint.toJson().containsKey('viewpoint'), isFalse);
+      expect(AnimationAnomaly.fromJson(noViewpoint.toJson()).viewpoint, isNull);
+
+      const customThresholds = ValidationThresholds(
+        occlusionDepthEpsilonMeters: 0.025,
+        occlusionMinWrongPixels: 12,
+        bodyEquipmentOcclusionWarnRatio: 0.01,
+        bodyEquipmentOcclusionErrorRatio: 0.03,
+        equipmentSelfOcclusionWarnRatio: 0.012,
+        equipmentSelfOcclusionErrorRatio: 0.04,
+      );
+      final restoredCustom =
+          ValidationThresholds.fromJson(customThresholds.toJson());
+      expect(restoredCustom.occlusionDepthEpsilonMeters, 0.025);
+      expect(restoredCustom.occlusionMinWrongPixels, 12);
+      expect(restoredCustom.bodyEquipmentOcclusionWarnRatio, 0.01);
+      expect(restoredCustom.bodyEquipmentOcclusionErrorRatio, 0.03);
+      expect(restoredCustom.equipmentSelfOcclusionWarnRatio, 0.012);
+      expect(restoredCustom.equipmentSelfOcclusionErrorRatio, 0.04);
+
+      // Legacy JSON without occlusion fields falls back to defaults.
+      final restoredLegacy =
+          ValidationThresholds.fromJson(const <String, Object?>{});
+      expect(restoredLegacy.occlusionDepthEpsilonMeters, 0.015);
+      expect(restoredLegacy.occlusionMinWrongPixels, 8);
+      expect(restoredLegacy.bodyEquipmentOcclusionWarnRatio, 0.005);
+      expect(restoredLegacy.bodyEquipmentOcclusionErrorRatio, 0.015);
+      expect(restoredLegacy.equipmentSelfOcclusionWarnRatio, 0.005);
+      expect(restoredLegacy.equipmentSelfOcclusionErrorRatio, 0.020);
+    });
   });
 }

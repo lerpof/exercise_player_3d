@@ -25,6 +25,12 @@ enum AnomalyKind {
 
   /// A moving prop, rigid piece, or procedural part had an invalid transform.
   equipmentAnomaly,
+
+  /// Body skin and equipment triangles painted in the wrong depth order.
+  bodyEquipmentOcclusion,
+
+  /// Equipment triangles painted over closer equipment triangles in the wrong order.
+  equipmentSelfOcclusion,
 }
 
 /// Severity level assigned to an [AnimationAnomaly].
@@ -54,6 +60,12 @@ class ValidationThresholds {
     this.normalLengthToleranceError = 0.25,
     this.equipmentBoundsMarginMeters = 2.5,
     this.quaternionNormTolerance = 0.05,
+    this.occlusionDepthEpsilonMeters = 0.015,
+    this.occlusionMinWrongPixels = 8,
+    this.bodyEquipmentOcclusionWarnRatio = 0.005,
+    this.bodyEquipmentOcclusionErrorRatio = 0.015,
+    this.equipmentSelfOcclusionWarnRatio = 0.005,
+    this.equipmentSelfOcclusionErrorRatio = 0.020,
   });
 
   /// Restores [ValidationThresholds] from a JSON map.
@@ -87,6 +99,22 @@ class ValidationThresholds {
           (json['equipmentBoundsMarginMeters'] as num?)?.toDouble() ?? 2.5,
       quaternionNormTolerance:
           (json['quaternionNormTolerance'] as num?)?.toDouble() ?? 0.05,
+      occlusionDepthEpsilonMeters:
+          (json['occlusionDepthEpsilonMeters'] as num?)?.toDouble() ?? 0.015,
+      occlusionMinWrongPixels:
+          (json['occlusionMinWrongPixels'] as num?)?.toInt() ?? 8,
+      bodyEquipmentOcclusionWarnRatio:
+          (json['bodyEquipmentOcclusionWarnRatio'] as num?)?.toDouble() ??
+              0.005,
+      bodyEquipmentOcclusionErrorRatio:
+          (json['bodyEquipmentOcclusionErrorRatio'] as num?)?.toDouble() ??
+              0.015,
+      equipmentSelfOcclusionWarnRatio:
+          (json['equipmentSelfOcclusionWarnRatio'] as num?)?.toDouble() ??
+              0.005,
+      equipmentSelfOcclusionErrorRatio:
+          (json['equipmentSelfOcclusionErrorRatio'] as num?)?.toDouble() ??
+              0.020,
     );
   }
 
@@ -135,6 +163,26 @@ class ValidationThresholds {
   /// Deviation of `|quaternion.length - 1|` triggering an equipment error.
   final double quaternionNormTolerance;
 
+  /// Minimum `painterZ - minZ` depth discrepancy in metres required to treat a
+  /// pixel as mis-occluded.
+  final double occlusionDepthEpsilonMeters;
+
+  /// Minimum mis-occluded pixels required in a frame before occlusion ratios
+  /// trigger an anomaly.
+  final int occlusionMinWrongPixels;
+
+  /// Fraction of covered pixels with body/equipment bleed triggering a warning.
+  final double bodyEquipmentOcclusionWarnRatio;
+
+  /// Fraction of covered pixels with body/equipment bleed triggering an error.
+  final double bodyEquipmentOcclusionErrorRatio;
+
+  /// Fraction of covered pixels with equipment self-occlusion triggering a warning.
+  final double equipmentSelfOcclusionWarnRatio;
+
+  /// Fraction of covered pixels with equipment self-occlusion triggering an error.
+  final double equipmentSelfOcclusionErrorRatio;
+
   /// Serializes these thresholds to a JSON-encodable map.
   Map<String, Object?> toJson() => <String, Object?>{
         'edgeStretchWarnRatio': edgeStretchWarnRatio,
@@ -151,6 +199,12 @@ class ValidationThresholds {
         'normalLengthToleranceError': normalLengthToleranceError,
         'equipmentBoundsMarginMeters': equipmentBoundsMarginMeters,
         'quaternionNormTolerance': quaternionNormTolerance,
+        'occlusionDepthEpsilonMeters': occlusionDepthEpsilonMeters,
+        'occlusionMinWrongPixels': occlusionMinWrongPixels,
+        'bodyEquipmentOcclusionWarnRatio': bodyEquipmentOcclusionWarnRatio,
+        'bodyEquipmentOcclusionErrorRatio': bodyEquipmentOcclusionErrorRatio,
+        'equipmentSelfOcclusionWarnRatio': equipmentSelfOcclusionWarnRatio,
+        'equipmentSelfOcclusionErrorRatio': equipmentSelfOcclusionErrorRatio,
       };
 }
 
@@ -166,6 +220,7 @@ class AnimationAnomaly {
     required this.threshold,
     required this.detail,
     this.affectedCount = 1,
+    this.viewpoint,
   });
 
   /// Restores an [AnimationAnomaly] from a JSON map.
@@ -179,6 +234,7 @@ class AnimationAnomaly {
       threshold: (json['threshold']! as num).toDouble(),
       detail: json['detail']! as String,
       affectedCount: (json['affectedCount'] as num?)?.toInt() ?? 1,
+      viewpoint: json['viewpoint'] as String?,
     );
   }
 
@@ -206,8 +262,12 @@ class AnimationAnomaly {
   /// Total affected element occurrences for [kind] across evaluated frames of [mode].
   final int affectedCount;
 
+  /// Optional camera viewpoint label (e.g. `'default'`, `'front'`, `'orbit+90'`)
+  /// where an occlusion anomaly was detected.
+  final String? viewpoint;
+
   /// Returns a copy with updated fields.
-  AnimationAnomaly copyWith({int? affectedCount}) {
+  AnimationAnomaly copyWith({int? affectedCount, String? viewpoint}) {
     return AnimationAnomaly(
       kind: kind,
       severity: severity,
@@ -217,6 +277,7 @@ class AnimationAnomaly {
       threshold: threshold,
       detail: detail,
       affectedCount: affectedCount ?? this.affectedCount,
+      viewpoint: viewpoint ?? this.viewpoint,
     );
   }
 
@@ -230,6 +291,7 @@ class AnimationAnomaly {
         'threshold': threshold.isFinite ? threshold : 0.0,
         'detail': detail,
         'affectedCount': affectedCount,
+        if (viewpoint != null) 'viewpoint': viewpoint,
       };
 }
 
