@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -59,11 +60,10 @@ class RenderDrawOrder {
 
 /// Pure Flutter [ExerciseRenderer] backed by `Canvas.drawVertices`, GPU-sampled
 /// skin `ImageShader` modulation, per-vertex 3-lamp studio lighting, and O(N)
-/// 16-band + 256-bucket depth sorting.
+/// dynamic-bounds 1024-bucket run-merged depth sorting.
 class CanvasExerciseRenderer extends ExerciseRenderer {
-  static const int _depthBuckets = 256;
-  static const int _depthBands = 16;
-  static const int _bucketsPerBand = _depthBuckets ~/ _depthBands;
+  static const int _depthBuckets = 1024;
+  static const double _minDepthSpan = 1e-4;
 
   // Normalized light directions matching reference Shaders.kt
   static final Vector3 _lKey = Vector3(-2.5, 5, 3.5)..normalize();
@@ -88,11 +88,19 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
   Int32List _solidInstanceIds = Int32List(0);
   int _solidVertCount = 0;
 
-  // Depth bucket tables for body and solid triangles.
+  // Depth bucket tables and run-merged draw slices for body & solid triangles.
   final Int32List _bodyBucketCounts = Int32List(_depthBuckets);
   final Int32List _bodyBucketOffsets = Int32List(_depthBuckets);
+  final Int32List _bodyCursor = Int32List(_depthBuckets);
   final Int32List _solidBucketCounts = Int32List(_depthBuckets);
   final Int32List _solidBucketOffsets = Int32List(_depthBuckets);
+  final Int32List _solidCursor = Int32List(_depthBuckets);
+  final Int32List _drawRuns = Int32List(_depthBuckets * 2 * 3);
+  int _drawRunCount = 0;
+  double _frameMinZ = 0;
+  double _frameMaxZ = 0;
+
+  Int32List _solidVertColorScratch = Int32List(0);
 
   Uint16List _bodyTriBuckets = Uint16List(0);
   Uint16List _bodySortedIdx = Uint16List(0);
@@ -121,7 +129,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _drawShadows(canvas, size, scene, m, halfW, halfH);
     }
 
-    final solidTriCount = _prepareScene(
+    _prepareScene(
       scene,
       m,
       halfW,
@@ -132,45 +140,39 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
 
     final skinPaint = _buildSkinPaint(scene.skinImage);
     final solidPaint = Paint();
+    final hasSkinImage = scene.skinImage != null;
+    final skinBlend = hasSkinImage ? BlendMode.modulate : BlendMode.dst;
+    final skinUv = hasSkinImage ? _bodyUV : null;
 
-    // Draw back-to-front in 16 interleaved depth bands so body & equipment sort cleanly.
-    for (var band = _depthBands - 1; band >= 0; band--) {
-      final bodySlice = _bandSlice(
-        _bodyBucketOffsets,
-        _bodyBucketCounts,
-        _bodySortedIdx,
-        band,
-      );
-      if (bodySlice != null) {
+    for (var r = 0; r < _drawRunCount; r++) {
+      final base = r * 3;
+      final isBody = _drawRuns[base] != 0;
+      final start = _drawRuns[base + 1] * 3;
+      final end = _drawRuns[base + 2] * 3;
+      if (isBody) {
         final verts = ui.Vertices.raw(
           ui.VertexMode.triangles,
           _bodyXY,
-          textureCoordinates: scene.skinImage != null ? _bodyUV : null,
+          textureCoordinates: skinUv,
           colors: _bodyColors,
-          indices: bodySlice,
+          indices: Uint16List.sublistView(_bodySortedIdx, start, end),
         );
-        canvas.drawVertices(
-          verts,
-          scene.skinImage != null ? BlendMode.modulate : BlendMode.dst,
-          skinPaint,
+        try {
+          canvas.drawVertices(verts, skinBlend, skinPaint);
+        } finally {
+          verts.dispose();
+        }
+      } else {
+        final verts = ui.Vertices.raw(
+          ui.VertexMode.triangles,
+          _solidXY,
+          colors: _solidColors,
+          indices: Uint16List.sublistView(_solidSortedIdx, start, end),
         );
-      }
-
-      if (solidTriCount > 0) {
-        final solidSlice = _bandSlice(
-          _solidBucketOffsets,
-          _solidBucketCounts,
-          _solidSortedIdx,
-          band,
-        );
-        if (solidSlice != null) {
-          final verts = ui.Vertices.raw(
-            ui.VertexMode.triangles,
-            _solidXY,
-            colors: _solidColors,
-            indices: solidSlice,
-          );
+        try {
           canvas.drawVertices(verts, BlendMode.dst, solidPaint);
+        } finally {
+          verts.dispose();
         }
       }
     }
@@ -203,7 +205,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     final halfW = size.width * 0.5;
     final halfH = size.height * 0.5;
 
-    final solidTriCount = _prepareScene(
+    _prepareScene(
       scene,
       m,
       halfW,
@@ -233,37 +235,19 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         : (Int32List(solidVerts)..setRange(0, solidVerts, _solidInstanceIds));
 
     final drawCalls = <RenderDrawCall>[];
-    for (var band = _depthBands - 1; band >= 0; band--) {
-      final bodySlice = _bandSlice(
-        _bodyBucketOffsets,
-        _bodyBucketCounts,
-        _bodySortedIdx,
-        band,
+    for (var r = 0; r < _drawRunCount; r++) {
+      final base = r * 3;
+      final isBody = _drawRuns[base] != 0;
+      final start = _drawRuns[base + 1] * 3;
+      final end = _drawRuns[base + 2] * 3;
+      final len = end - start;
+      final sortedIdx = isBody ? _bodySortedIdx : _solidSortedIdx;
+      drawCalls.add(
+        RenderDrawCall(
+          isBody: isBody,
+          indices: Uint16List(len)..setRange(0, len, sortedIdx, start),
+        ),
       );
-      if (bodySlice != null) {
-        drawCalls.add(
-          RenderDrawCall(
-            isBody: true,
-            indices: Uint16List.fromList(bodySlice),
-          ),
-        );
-      }
-      if (solidTriCount > 0) {
-        final solidSlice = _bandSlice(
-          _solidBucketOffsets,
-          _solidBucketCounts,
-          _solidSortedIdx,
-          band,
-        );
-        if (solidSlice != null) {
-          drawCalls.add(
-            RenderDrawCall(
-              isBody: false,
-              indices: Uint16List.fromList(solidSlice),
-            ),
-          );
-        }
-      }
     }
 
     return RenderDrawOrder(
@@ -276,7 +260,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     );
   }
 
-  int _prepareScene(
+  void _prepareScene(
     RenderSceneData scene,
     Float64List m,
     double halfW,
@@ -284,44 +268,108 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     required bool computeLighting,
     required bool collectInstanceIds,
   }) {
-    // Compute camera-space depth range around target for 256-bucket quantization.
-    final minZ = math.max(0.1, scene.camera.distance - 2.5);
-    final maxZ = scene.camera.distance + 2.5;
-    final invZRange = (_depthBuckets - 1) / (maxZ - minZ);
+    _frameMinZ = double.infinity;
+    _frameMaxZ = double.negativeInfinity;
 
-    _prepareBody(
+    _projectBody(
       scene,
       m,
       halfW,
       halfH,
-      minZ,
-      invZRange,
       computeLighting: computeLighting,
     );
-    return _prepareSolids(
+    final solidTriCount = _projectSolids(
       scene,
       m,
       halfW,
       halfH,
-      minZ,
-      invZRange,
       computeLighting: computeLighting,
       collectInstanceIds: collectInstanceIds,
     );
+
+    var minZ = _frameMinZ;
+    var maxZ = _frameMaxZ;
+    if (!minZ.isFinite || !maxZ.isFinite) {
+      minZ = 0.0;
+      maxZ = _minDepthSpan;
+    } else if (maxZ - minZ < _minDepthSpan) {
+      maxZ = minZ + _minDepthSpan;
+    }
+    final invZRange = (_depthBuckets - 1) / (maxZ - minZ);
+
+    _sortBodyTriangles(scene.skin, minZ, invZRange);
+    if (solidTriCount > 0) {
+      _sortSolidTriangles(solidTriCount, minZ, invZRange);
+    }
+    _buildDrawRuns(hasSolids: solidTriCount > 0);
   }
 
-  static Uint16List? _bandSlice(
-    Int32List offsets,
-    Int32List counts,
-    Uint16List sortedIdx,
-    int band,
-  ) {
-    final bucketHigh = (band + 1) * _bucketsPerBand - 1;
-    final bucketLow = band * _bucketsPerBand;
-    final start = offsets[bucketHigh];
-    final end = offsets[bucketLow] + counts[bucketLow];
-    if (end <= start) return null;
-    return Uint16List.sublistView(sortedIdx, start * 3, end * 3);
+  void _buildDrawRuns({required bool hasSolids}) {
+    var runCount = 0;
+    var hasRun = false;
+    var runIsBody = false;
+    var runStart = 0;
+    var runEnd = 0;
+
+    for (var b = _depthBuckets - 1; b >= 0; b--) {
+      final bodyCount = _bodyBucketCounts[b];
+      if (bodyCount > 0) {
+        final start = _bodyBucketOffsets[b];
+        final end = start + bodyCount;
+        if (hasRun && runIsBody) {
+          runEnd = end;
+        } else {
+          if (hasRun) {
+            runCount = _writeRun(runCount, runIsBody, runStart, runEnd);
+          }
+          hasRun = true;
+          runIsBody = true;
+          runStart = start;
+          runEnd = end;
+        }
+      }
+
+      if (hasSolids) {
+        final solidCount = _solidBucketCounts[b];
+        if (solidCount > 0) {
+          final start = _solidBucketOffsets[b];
+          final end = start + solidCount;
+          if (hasRun && !runIsBody) {
+            runEnd = end;
+          } else {
+            if (hasRun) {
+              runCount = _writeRun(runCount, runIsBody, runStart, runEnd);
+            }
+            hasRun = true;
+            runIsBody = false;
+            runStart = start;
+            runEnd = end;
+          }
+        }
+      }
+    }
+
+    if (hasRun) {
+      runCount = _writeRun(runCount, runIsBody, runStart, runEnd);
+    }
+    _drawRunCount = runCount;
+  }
+
+  int _writeRun(int runCount, bool isBody, int start, int end) {
+    final base = runCount * 3;
+    _drawRuns[base] = isBody ? 1 : 0;
+    _drawRuns[base + 1] = start;
+    _drawRuns[base + 2] = end;
+    return runCount + 1;
+  }
+
+  static int _depthToBucket(double avgZ, double minZ, double invZRange) {
+    if (!avgZ.isFinite || avgZ <= 0.0) return -1;
+    final scaled = (avgZ - minZ) * invZRange;
+    if (!scaled.isFinite) return avgZ <= minZ ? 0 : _depthBuckets - 1;
+    if (scaled <= 0.0) return 0;
+    if (scaled >= _depthBuckets - 1) return _depthBuckets - 1;
+    return scaled.toInt();
   }
 
   void _drawBackdrop(Canvas canvas, Size size, RenderSceneData scene) {
@@ -401,13 +449,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     );
   }
 
-  void _prepareBody(
+  void _projectBody(
     RenderSceneData scene,
     Float64List m,
     double halfW,
-    double halfH,
-    double minZ,
-    double invZRange, {
+    double halfH, {
     required bool computeLighting,
   }) {
     final skin = scene.skin;
@@ -514,6 +560,10 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _skinScreenXY[v * 2] = (cx * 0.5 + 0.5) * halfW * 2.0;
       _skinScreenXY[v * 2 + 1] = (0.5 - cy * 0.5) * halfH * 2.0;
       _skinDepth[v] = cw;
+      if (cw.isFinite && cw > 0.0) {
+        if (cw < _frameMinZ) _frameMinZ = cw;
+        if (cw > _frameMaxZ) _frameMaxZ = cw;
+      }
 
       if (computeLighting) {
         // Base color mixed with muscle/mistake paint
@@ -554,11 +604,18 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         _bodyColors[dv] = _skinColors[sv];
       }
     }
+  }
 
-    // Backface cull + 256-bucket counting depth sort.
+  void _sortBodyTriangles(
+    SkinningEngine skin,
+    double minZ,
+    double invZRange,
+  ) {
+    // Backface cull + 1024-bucket counting depth sort.
     _bodyBucketCounts.fillRange(0, _depthBuckets, 0);
     final idx = skin.indices;
     final tris = skin.triangles;
+    final triCount = idx.length ~/ 3;
 
     for (var t = 0; t < triCount; t++) {
       final t3 = t * 3;
@@ -573,16 +630,19 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       final x2 = _skinScreenXY[s2 * 2];
       final y2 = _skinScreenXY[s2 * 2 + 1];
 
-      // Screen-space signed area (Y points down -> front-facing CCW in 3D is <= 0).
-      if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) >= 0) {
+      // Screen-space signed area (Y points down -> front-facing CCW in 3D is < 0).
+      if (!((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0)) {
         _bodyTriBuckets[t] = 0xFFFF;
         continue;
       }
 
       final avgZ =
           (_skinDepth[s0] + _skinDepth[s1] + _skinDepth[s2]) * (1.0 / 3.0);
-      final bucket =
-          ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
+      final bucket = _depthToBucket(avgZ, minZ, invZRange);
+      if (bucket < 0) {
+        _bodyTriBuckets[t] = 0xFFFF;
+        continue;
+      }
       _bodyTriBuckets[t] = bucket;
       _bodyBucketCounts[bucket]++;
     }
@@ -593,11 +653,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       acc += _bodyBucketCounts[b];
     }
 
-    final cursor = Int32List.fromList(_bodyBucketOffsets);
+    _bodyCursor.setRange(0, _depthBuckets, _bodyBucketOffsets);
     for (var t = 0; t < triCount; t++) {
       final bucket = _bodyTriBuckets[t];
       if (bucket == 0xFFFF) continue;
-      final dst = cursor[bucket]++ * 3;
+      final dst = _bodyCursor[bucket]++ * 3;
       final t3 = t * 3;
       _bodySortedIdx[dst] = idx[t3];
       _bodySortedIdx[dst + 1] = idx[t3 + 1];
@@ -605,13 +665,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     }
   }
 
-  int _prepareSolids(
+  int _projectSolids(
     RenderSceneData scene,
     Float64List m,
     double halfW,
-    double halfH,
-    double minZ,
-    double invZRange, {
+    double halfH, {
     required bool computeLighting,
     required bool collectInstanceIds,
   }) {
@@ -697,7 +755,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         final counts = mesh.header.counts;
         final colors = mesh.header.colors;
         // Map each vertex to its material group's color (last writer wins on shared verts).
-        vertColor = Int32List(vc);
+        if (_solidVertColorScratch.length < vc) {
+          _solidVertColorScratch = Int32List(vc);
+        }
+        _solidVertColorScratch.fillRange(0, vc, 0);
+        vertColor = _solidVertColorScratch;
         var groupStart = 0;
         for (var g = 0; g < counts.length; g++) {
           final col = g < colors.length ? colors[g] : 0xCCCCCC;
@@ -732,6 +794,10 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         _solidXY[gv * 2] = (cx * 0.5 + 0.5) * halfW * 2.0;
         _solidXY[gv * 2 + 1] = (0.5 - cy * 0.5) * halfH * 2.0;
         _solidDepth[gv] = cw;
+        if (cw.isFinite && cw > 0.0) {
+          if (cw < _frameMinZ) _frameMinZ = cw;
+          if (cw > _frameMaxZ) _frameMaxZ = cw;
+        }
         if (collectInstanceIds) {
           _solidInstanceIds[gv] = instIdx;
         }
@@ -793,6 +859,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       triBase += tc;
     }
 
+    _solidVertCount = vertBase;
+    return triBase;
+  }
+
+  void _sortSolidTriangles(int triBase, double minZ, double invZRange) {
     _solidBucketCounts.fillRange(0, _depthBuckets, 0);
     for (var t = 0; t < triBase; t++) {
       final t3 = t * 3;
@@ -807,15 +878,18 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       final x2 = _solidXY[i2 * 2];
       final y2 = _solidXY[i2 * 2 + 1];
 
-      if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) >= 0) {
+      if (!((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0)) {
         _solidTriBuckets[t] = 0xFFFF;
         continue;
       }
 
       final avgZ =
           (_solidDepth[i0] + _solidDepth[i1] + _solidDepth[i2]) * (1.0 / 3.0);
-      final bucket =
-          ((avgZ - minZ) * invZRange).toInt().clamp(0, _depthBuckets - 1);
+      final bucket = _depthToBucket(avgZ, minZ, invZRange);
+      if (bucket < 0) {
+        _solidTriBuckets[t] = 0xFFFF;
+        continue;
+      }
       _solidTriBuckets[t] = bucket;
       _solidBucketCounts[bucket]++;
     }
@@ -826,19 +900,16 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       acc += _solidBucketCounts[b];
     }
 
-    final cursor = Int32List.fromList(_solidBucketOffsets);
+    _solidCursor.setRange(0, _depthBuckets, _solidBucketOffsets);
     for (var t = 0; t < triBase; t++) {
       final bucket = _solidTriBuckets[t];
       if (bucket == 0xFFFF) continue;
-      final dst = cursor[bucket]++ * 3;
+      final dst = _solidCursor[bucket]++ * 3;
       final t3 = t * 3;
       _solidSortedIdx[dst] = _solidAllIdx[t3];
       _solidSortedIdx[dst + 1] = _solidAllIdx[t3 + 1];
       _solidSortedIdx[dst + 2] = _solidAllIdx[t3 + 2];
     }
-
-    _solidVertCount = vertBase;
-    return triBase;
   }
 
   Paint _buildSkinPaint(ui.Image? image) {

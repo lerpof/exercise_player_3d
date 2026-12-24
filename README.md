@@ -103,8 +103,9 @@ See [**doc/dataset.md**](doc/dataset.md) for the full guide covering dataset lay
 
 ## Architecture & Rendering Backend
 
-- Body rigs contain ~22k seamless skin vertices (~41k UV-split drawn vertices, ~44k triangles), plus ~8k–20k triangles for equipment.
-- Lighting and projection run on the ~22k seamless skin vertices before scattering to drawn vertices via `weld`, then backface-culled triangles are depth-sorted in O(N) across 16 interleaved depth bands (256 buckets) and rasterized via `Canvas.drawVertices` with `BlendMode.modulate` over the grayscale skin `ImageShader`.
+- Body rigs contain ~22k seamless skin vertices (~41k UV-split drawn vertices, ~44k triangles), plus equipment meshes and procedural primitive parts.
+- At clip load time, `SceneAssembler` runs adaptive longest-edge equipment subdivision (`EquipmentSubdivider`, targeting a `0.08 m` maximum triangle edge length while preserving material groups and backing off cleanly within the `60,000` scene solid vertex budget) so long bars, benches, racks, and cables depth-sort accurately without per-frame subdivision overhead.
+- Each frame, lighting and projection run on the ~22k seamless skin vertices before scattering to drawn vertices via `weld`. Backface-culled body and equipment triangles are then depth-sorted in O(N) across 1,024 buckets bounded to the frame's dynamic tight `[minZ, maxZ]` depth span, merged into contiguous back-to-front body/solid draw runs using reusable typed buffers, and rasterized via `Canvas.drawVertices` with `BlendMode.modulate` over the grayscale skin `ImageShader`.
 - Rendering is isolated behind an internal `ExerciseRenderer` interface so future backends (e.g., `flutter_gpu` once cross-platform stable) can be added without breaking public APIs.
 
 ## Attribution & Licenses

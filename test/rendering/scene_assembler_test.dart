@@ -1,9 +1,13 @@
+import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
+import 'package:exercise_player_3d/src/rendering/equipment_subdivider.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vector_math/vector_math_64.dart';
 
 import '../test_helpers.dart';
 
@@ -79,14 +83,71 @@ void main() {
     return EquipmentParser.parse(headerJson: eq.json, binary: eq.bin);
   }
 
+  ExerciseEquipment parseSmallSyntheticEq() {
+    final positions = Float32List.fromList([
+      -0.02, 0, 0, //
+      0.02, 0, 0, //
+      0, 0.03, 0, //
+    ]);
+    final normals = Float32List.fromList([
+      0, 0, 1, //
+      0, 0, 1, //
+      0, 0, 1, //
+    ]);
+    final indices = Uint16List.fromList([0, 1, 2]);
+    final builder = BytesBuilder();
+    final layout = <String, List<int>>{};
+    void addSection(String name, TypedData data, {int align = 4}) {
+      final rem = builder.length % align;
+      if (rem != 0) builder.add(Uint8List(align - rem));
+      final offset = builder.length;
+      final bytes =
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      builder.add(bytes);
+      layout[name] = [offset, bytes.length];
+    }
+
+    addSection('positions', positions);
+    addSection('normals', normals);
+    addSection('indices', indices, align: 2);
+    return EquipmentParser.parse(
+      headerJson: jsonEncode({
+        'layout': layout,
+        'counts': [3],
+        'colors': [0xD4D4D4],
+      }),
+      binary: builder.toBytes(),
+    );
+  }
+
+  double maxScaledEdge(ExerciseEquipment mesh, Vector3 scale) {
+    var maxLen = 0.0;
+    final sx = scale.x.abs();
+    final sy = scale.y.abs();
+    final sz = scale.z.abs();
+    for (var i = 0; i + 2 < mesh.indices.length; i += 3) {
+      final verts = [mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]];
+      for (var e = 0; e < 3; e++) {
+        final a = verts[e] * 3;
+        final b = verts[(e + 1) % 3] * 3;
+        final dx = (mesh.positions[a] - mesh.positions[b]) * sx;
+        final dy = (mesh.positions[a + 1] - mesh.positions[b + 1]) * sy;
+        final dz = (mesh.positions[a + 2] - mesh.positions[b + 2]) * sz;
+        final len = math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len > maxLen) maxLen = len;
+      }
+    }
+    return maxLen;
+  }
+
   group('SceneAssembler', () {
     test(
         'assembles and updates stationary, pieces, bar prop, rigid, and fixed/moving parts',
         () {
-      final benchMesh = parseSyntheticEq();
-      final plateMesh = parseSyntheticEq();
-      final barMesh = parseSyntheticEq();
-      final leverMesh = parseSyntheticEq();
+      final benchMesh = parseSmallSyntheticEq();
+      final plateMesh = parseSmallSyntheticEq();
+      final barMesh = parseSmallSyntheticEq();
+      final leverMesh = parseSmallSyntheticEq();
 
       // 2 poses: bar moves from (0,1,0) -> (0.5,2,0)
       final goodBar = Float32List.fromList([
@@ -223,7 +284,7 @@ void main() {
     });
 
     test('assembles and updates prop held by multiple propJoints', () {
-      final dumbbellMesh = parseSyntheticEq();
+      final dumbbellMesh = parseSmallSyntheticEq();
 
       final assets = buildScene(
         headerOverrides: {
@@ -250,6 +311,81 @@ void main() {
         expect(inst.transform.position.z, closeTo(-0.1, 1e-6));
         expect(inst.transform.rotation.w, closeTo(1.0, 1e-6));
       }
+    });
+
+    test(
+        'subdivides oversized equipment, deduplicates shared props, and subdivides moving parts using max clip stretch',
+        () {
+      final oversizedProp = parseSyntheticEq(); // 1.0 m edge
+      // Moving part stretches up to 3.0 m across goodParts keyframes.
+      final goodParts = Float32List.fromList([
+        0, 0, 0, 0, 0.2, 0, // pose 0: 0.2 m
+        1, 0, 0, 1, 3.0, 0, // pose 1: 3.0 m
+      ]);
+
+      final assets = buildScene(
+        headerOverrides: {
+          'prop': 'barbell',
+          'propJoints': ['pelvis', 'upperL'],
+          'parts': [
+            // Moving cylinder
+            [0, 0.04, 0.04, 0xFF0000],
+            // Fixed cylinder spanning 1.6 m
+            [0, 0.04, 0.04, 0x00FF00, 0.0, 0.0, 0.0, 0.0, 1.6, 0.0],
+          ],
+        },
+        extraSections: {'goodParts': goodParts},
+        equipment: {'barbell': oversizedProp},
+      );
+
+      final skin = SkinningEngine(clip: assets.clip, rig: assets.rig);
+      final assembler = SceneAssembler(assets: assets, skin: skin);
+
+      expect(assembler.instances, hasLength(4));
+      // Shared oversized prop meshes are subdivided and deduplicated.
+      expect(assembler.instances[0].mesh, isNot(same(oversizedProp)));
+      expect(
+        assembler.instances[0].mesh,
+        same(assembler.instances[1].mesh),
+      );
+      expect(
+        maxScaledEdge(assembler.instances[0].mesh, Vector3(1, 1, 1)),
+        lessThanOrEqualTo(EquipmentSubdivider.defaultMaxEdgeLength + 1e-6),
+      );
+
+      // Moving part subdivided for max 3.0 m stretch along Y.
+      expect(
+        maxScaledEdge(assembler.instances[2].mesh, Vector3(0.04, 3, 0.04)),
+        lessThanOrEqualTo(EquipmentSubdivider.defaultMaxEdgeLength + 1e-6),
+      );
+      // Fixed part subdivided for 1.6 m stretch along Y.
+      expect(
+        maxScaledEdge(assembler.instances[3].mesh, Vector3(0.04, 1.6, 0.04)),
+        lessThanOrEqualTo(EquipmentSubdivider.defaultMaxEdgeLength + 1e-6),
+      );
+    });
+
+    test(
+        'falls back to 2.0 m stretch when moving part has collapsed or missing <path>Parts',
+        () {
+      final assets = buildScene(
+        headerOverrides: {
+          'parts': [
+            [0, 0.04, 0.04, 0xFF0000],
+          ],
+        },
+        extraSections: const {},
+        equipment: const {},
+      );
+
+      final skin = SkinningEngine(clip: assets.clip, rig: assets.rig);
+      final assembler = SceneAssembler(assets: assets, skin: skin);
+
+      expect(assembler.instances, hasLength(1));
+      expect(
+        maxScaledEdge(assembler.instances[0].mesh, Vector3(0.04, 2, 0.04)),
+        lessThanOrEqualTo(EquipmentSubdivider.defaultMaxEdgeLength + 1e-6),
+      );
     });
   });
 }

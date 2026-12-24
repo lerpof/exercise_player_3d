@@ -12,6 +12,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math_64.dart';
 
+import '../../tool/eval/occlusion_validator.dart';
 import '../test_helpers.dart';
 
 ({ExerciseRig rig, String sha256Hex}) _buildCustomRig({
@@ -121,6 +122,7 @@ ExerciseClip _buildIdentityClip(ExerciseRig rig, String rigHash) {
 ExerciseEquipment _buildCustomEquipment({
   required List<double> positions,
   required List<int> indices,
+  int color = 0xD4D4D4,
 }) {
   final vertCount = positions.length ~/ 3;
   final pos = Float32List.fromList(positions);
@@ -150,7 +152,7 @@ ExerciseEquipment _buildCustomEquipment({
   final jsonStr = jsonEncode({
     'layout': layout,
     'counts': [indices.length],
-    'colors': [0xD4D4D4],
+    'colors': [color],
   });
   return EquipmentParser.parse(headerJson: jsonStr, binary: bin);
 }
@@ -203,9 +205,9 @@ void main() {
     });
 
     test(
-        'preserves exact 16-band ordering with body drawn before solids per band and maps bodyDepth via weld',
+        'sorts body and equipment in fine back-to-front bucket order and maps bodyDepth via weld',
         () {
-      // Two front-facing body triangles in distinct bands:
+      // Two front-facing body triangles:
       // - Far triangle at z = -1.2 (v0, v1, v2)
       // - Near triangle at z = +1.2 (v3, v4, v5)
       // Drawn vertices include a welded duplicate of v0 at drawn index 6 to
@@ -226,9 +228,9 @@ void main() {
         ],
       );
 
-      // Two equipment triangles in the same two bands as the body triangles.
-      // Put farEq slightly farther (-1.22) than far body (-1.2) within the
-      // same 0.3125m band: body must STILL precede solid within the band.
+      // Two equipment triangles placed 2 cm behind the far and near body
+      // triangles (-1.22 vs -1.20, and +1.18 vs +1.20): 1024-bucket sorting
+      // resolves 2 cm separation into distinct back-to-front buckets.
       final farEq = _buildCustomEquipment(
         positions: [
           0, 0, -1.22, //
@@ -272,11 +274,11 @@ void main() {
       // Far vertex (z = -1.2) has larger clip-space depth than near vertex (z = +1.2).
       expect(order.bodyDepth[0], greaterThan(order.bodyDepth[3]));
 
-      // Expect 4 draw calls back-to-front:
-      // 1. Far band body (indices [0, 1, 2])
-      // 2. Far band solid (farEq -> vertices 3, 4, 5)
-      // 3. Near band body (indices [3, 4, 5])
-      // 4. Near band solid (nearEq -> vertices 0, 1, 2)
+      // Expect 4 interleaved draw calls back-to-front:
+      // 1. farEq (-1.22) -> solid vertices 3, 4, 5
+      // 2. farBody (-1.20) -> body indices [0, 1, 2]
+      // 3. nearEq (+1.18) -> solid vertices 0, 1, 2
+      // 4. nearBody (+1.20) -> body indices [3, 4, 5]
       expect(order.drawCalls, hasLength(4));
       expect(
         () => order.drawCalls.add(
@@ -284,14 +286,14 @@ void main() {
         ),
         throwsUnsupportedError,
       );
-      expect(order.drawCalls[0].isBody, isTrue);
-      expect(order.drawCalls[0].indices, orderedEquals([0, 1, 2]));
-      expect(order.drawCalls[1].isBody, isFalse);
-      expect(order.drawCalls[1].indices, orderedEquals([3, 4, 5]));
-      expect(order.drawCalls[2].isBody, isTrue);
-      expect(order.drawCalls[2].indices, orderedEquals([3, 4, 5]));
-      expect(order.drawCalls[3].isBody, isFalse);
-      expect(order.drawCalls[3].indices, orderedEquals([0, 1, 2]));
+      expect(order.drawCalls[0].isBody, isFalse);
+      expect(order.drawCalls[0].indices, orderedEquals([3, 4, 5]));
+      expect(order.drawCalls[1].isBody, isTrue);
+      expect(order.drawCalls[1].indices, orderedEquals([0, 1, 2]));
+      expect(order.drawCalls[2].isBody, isFalse);
+      expect(order.drawCalls[2].indices, orderedEquals([0, 1, 2]));
+      expect(order.drawCalls[3].isBody, isTrue);
+      expect(order.drawCalls[3].indices, orderedEquals([3, 4, 5]));
     });
 
     test(
@@ -448,6 +450,303 @@ void main() {
       expect(first.drawCalls.first.indices, orderedEquals(firstIndices));
       expect(second.bodyXY[0], isNot(equals(firstBodyX0)));
       expect(second.solidDepth[0], lessThan(firstSolidDepth0));
+    });
+
+    test('merges contiguous single-layer buckets into minimal draw calls', () {
+      // Three body triangles across widely separated depths with no intervening
+      // equipment, followed by two solid triangles across separated depths.
+      final rig = _buildCustomRig(
+        skinPoints: [
+          0, 0, -0.9, 0.3, 0, -0.9, 0, 0.3, -0.9, // far
+          0, 0, 0.0, 0.3, 0, 0.0, 0, 0.3, 0.0, // mid
+          0, 0, -0.4, 0.3, 0, -0.4, 0, 0.3, -0.4, // between far and mid
+        ],
+        weld: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        indices: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+      );
+      final eq = _buildCustomEquipment(
+        positions: [
+          0, 0, 0.8, 0.3, 0, 0.8, 0, 0.3, 0.8, // nearer solid
+          0, 0, 0.4, 0.3, 0, 0.4, 0, 0.3, 0.4, // farther solid
+        ],
+        indices: [0, 1, 2, 3, 4, 5],
+      );
+      final scene = _makeScene(
+        builtRig: rig,
+        equipment: [
+          RenderEquipmentInstance(mesh: eq, transform: EquipmentTransform()),
+        ],
+      );
+
+      final renderer = CanvasExerciseRenderer();
+      final order = renderer.inspectDrawOrder(const Size(300, 300), scene);
+
+      expect(order.drawCalls, hasLength(2));
+      expect(order.drawCalls[0].isBody, isTrue);
+      expect(
+        order.drawCalls[0].indices,
+        orderedEquals([0, 1, 2, 6, 7, 8, 3, 4, 5]),
+      );
+      expect(order.drawCalls[1].isBody, isFalse);
+      expect(
+        order.drawCalls[1].indices,
+        orderedEquals([3, 4, 5, 0, 1, 2]),
+      );
+    });
+
+    test(
+        'equipment 5 cm behind body sorts strictly before body with zero OcclusionValidator bleed',
+        () {
+      final rig = _buildCustomRig(
+        skinPoints: [
+          -0.45, -0.45, 0.15, //
+          0.45, -0.45, 0.15, //
+          0.0, 0.45, 0.15, //
+        ],
+        weld: [0, 1, 2],
+        indices: [0, 1, 2],
+      );
+      final eq = _buildCustomEquipment(
+        positions: [
+          -0.35, -0.35, 0.10, //
+          0.35, -0.35, 0.10, //
+          0.0, 0.35, 0.10, //
+        ],
+        indices: [0, 1, 2],
+      );
+      final scene = _makeScene(
+        builtRig: rig,
+        equipment: [
+          RenderEquipmentInstance(mesh: eq, transform: EquipmentTransform()),
+        ],
+      );
+
+      final renderer = CanvasExerciseRenderer();
+      final order = renderer.inspectDrawOrder(const Size(160, 160), scene);
+
+      expect(order.drawCalls, hasLength(2));
+      expect(order.drawCalls[0].isBody, isFalse);
+      expect(order.drawCalls[1].isBody, isTrue);
+
+      final evalResult = OcclusionValidator().evaluateDrawOrder(order);
+      expect(evalResult.coveredPixels, greaterThan(100));
+      expect(evalResult.bodyEquipmentWrongPixels, 0);
+    });
+
+    test(
+        'interleaved back-equipment, body, and front-equipment emits exact 3-run order',
+        () {
+      final rig = _buildCustomRig(
+        skinPoints: [
+          -0.4, -0.4, 0.0, //
+          0.4, -0.4, 0.0, //
+          0.0, 0.4, 0.0, //
+        ],
+        weld: [0, 1, 2],
+        indices: [0, 1, 2],
+      );
+      final backEq = _buildCustomEquipment(
+        positions: [
+          -0.4, -0.4, -0.20, //
+          0.4, -0.4, -0.20, //
+          0.0, 0.4, -0.20, //
+        ],
+        indices: [0, 1, 2],
+      );
+      final frontEq = _buildCustomEquipment(
+        positions: [
+          -0.3, -0.3, 0.20, //
+          0.3, -0.3, 0.20, //
+          0.0, 0.3, 0.20, //
+        ],
+        indices: [0, 1, 2],
+      );
+      final scene = _makeScene(
+        builtRig: rig,
+        equipment: [
+          RenderEquipmentInstance(
+            mesh: frontEq,
+            transform: EquipmentTransform(),
+          ),
+          RenderEquipmentInstance(
+            mesh: backEq,
+            transform: EquipmentTransform(),
+          ),
+        ],
+      );
+
+      final renderer = CanvasExerciseRenderer();
+      final order = renderer.inspectDrawOrder(const Size(300, 300), scene);
+
+      expect(order.drawCalls, hasLength(3));
+      expect(order.drawCalls[0].isBody, isFalse);
+      expect(order.drawCalls[0].indices, orderedEquals([3, 4, 5]));
+      expect(order.drawCalls[1].isBody, isTrue);
+      expect(order.drawCalls[1].indices, orderedEquals([0, 1, 2]));
+      expect(order.drawCalls[2].isBody, isFalse);
+      expect(order.drawCalls[2].indices, orderedEquals([0, 1, 2]));
+    });
+
+    test(
+        'degenerate flat-depth (minZ == maxZ) and zero-equipment scenes render safely without NaN or index errors',
+        () {
+      // Flat depth: all body and equipment vertices lie at z = 0.0.
+      final rig = _buildCustomRig(
+        skinPoints: [
+          -0.4, -0.4, 0.0, //
+          0.4, -0.4, 0.0, //
+          0.0, 0.4, 0.0, //
+        ],
+        weld: [0, 1, 2],
+        indices: [0, 1, 2],
+      );
+      final flatEq = _buildCustomEquipment(
+        positions: [
+          -0.2, -0.2, 0.0, //
+          0.2, -0.2, 0.0, //
+          0.0, 0.2, 0.0, //
+        ],
+        indices: [0, 1, 2],
+      );
+
+      final renderer = CanvasExerciseRenderer();
+
+      final flatScene = _makeScene(
+        builtRig: rig,
+        equipment: [
+          RenderEquipmentInstance(
+            mesh: flatEq,
+            transform: EquipmentTransform(),
+          ),
+        ],
+      );
+      final flatOrder = renderer.inspectDrawOrder(
+        const Size(200, 200),
+        flatScene,
+      );
+      expect(flatOrder.bodyDepth.every((d) => d.isFinite), isTrue);
+      expect(flatOrder.solidDepth.every((d) => d.isFinite), isTrue);
+      expect(flatOrder.drawCalls, hasLength(2));
+      expect(flatOrder.drawCalls[0].isBody, isTrue);
+      expect(flatOrder.drawCalls[1].isBody, isFalse);
+
+      final rec1 = ui.PictureRecorder();
+      renderer.render(ui.Canvas(rec1), const Size(200, 200), flatScene);
+      rec1.endRecording().dispose();
+
+      // Zero-equipment scene after a scene that had equipment must not leak
+      // stale solid counts into drawCalls.
+      final zeroEqScene = _makeScene(builtRig: rig);
+      final zeroOrder =
+          renderer.inspectDrawOrder(const Size(200, 200), zeroEqScene);
+      expect(zeroOrder.solidXY, isEmpty);
+      expect(zeroOrder.drawCalls, hasLength(1));
+      expect(zeroOrder.drawCalls.single.isBody, isTrue);
+
+      final rec2 = ui.PictureRecorder();
+      renderer.render(ui.Canvas(rec2), const Size(200, 200), zeroEqScene);
+      rec2.endRecording().dispose();
+
+      // All vertices behind camera (cw <= 0) must fall back cleanly without NaN.
+      final behindRig = _buildCustomRig(
+        skinPoints: [
+          -0.4, -0.4, 20.0, //
+          0.4, -0.4, 20.0, //
+          0.0, 0.4, 20.0, //
+        ],
+        weld: [0, 1, 2],
+        indices: [0, 1, 2],
+      );
+      final behindScene = _makeScene(builtRig: behindRig);
+      final behindOrder =
+          renderer.inspectDrawOrder(const Size(200, 200), behindScene);
+      expect(behindOrder.bodyDepth.every((d) => d.isFinite), isTrue);
+
+      final rec3 = ui.PictureRecorder();
+      renderer.render(ui.Canvas(rec3), const Size(200, 200), behindScene);
+      rec3.endRecording().dispose();
+    });
+
+    test('render() and inspectDrawOrder() emit identical interleaved draw runs',
+        () async {
+      // Back equipment (bright red) at z = -0.30, body at z = 0.0, and front
+      // equipment (bright green) at z = +0.30 centered on the viewport.
+      final rig = _buildCustomRig(
+        skinPoints: [
+          -0.6, -0.6, 0.0, //
+          0.6, -0.6, 0.0, //
+          0.0, 0.6, 0.0, //
+        ],
+        weld: [0, 1, 2],
+        indices: [0, 1, 2],
+      );
+      final backEq = _buildCustomEquipment(
+        positions: [
+          -0.7, -0.7, -0.30, //
+          0.7, -0.7, -0.30, //
+          0.0, 0.7, -0.30, //
+        ],
+        indices: [0, 1, 2],
+        color: 0xFF0000,
+      );
+      final frontEq = _buildCustomEquipment(
+        positions: [
+          -0.25, -0.25, 0.30, //
+          0.25, -0.25, 0.30, //
+          0.0, 0.25, 0.30, //
+        ],
+        indices: [0, 1, 2],
+        color: 0x00FF00,
+      );
+      final scene = _makeScene(
+        builtRig: rig,
+        equipment: [
+          RenderEquipmentInstance(
+            mesh: frontEq,
+            transform: EquipmentTransform(),
+          ),
+          RenderEquipmentInstance(
+            mesh: backEq,
+            transform: EquipmentTransform(),
+          ),
+        ],
+      );
+
+      final renderer = CanvasExerciseRenderer();
+      final orderBefore =
+          renderer.inspectDrawOrder(const Size(200, 200), scene);
+
+      final recorder = ui.PictureRecorder();
+      renderer.render(ui.Canvas(recorder), const Size(200, 200), scene);
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(200, 200);
+      final bytes = await image.toByteData();
+      picture.dispose();
+      image.dispose();
+
+      final orderAfter = renderer.inspectDrawOrder(const Size(200, 200), scene);
+      expect(orderAfter.drawCalls.length, orderBefore.drawCalls.length);
+      for (var i = 0; i < orderBefore.drawCalls.length; i++) {
+        expect(orderAfter.drawCalls[i].isBody, orderBefore.drawCalls[i].isBody);
+        expect(
+          orderAfter.drawCalls[i].indices,
+          orderedEquals(orderBefore.drawCalls[i].indices),
+        );
+      }
+
+      // Center pixel (100, 100) is covered by frontEq (green) -> body -> backEq.
+      final rgba = bytes!.buffer.asUint8List();
+      const centerIdx = (100 * 200 + 100) * 4;
+      expect(rgba[centerIdx + 1], greaterThan(rgba[centerIdx] + 40));
+      expect(rgba[centerIdx + 1], greaterThan(rgba[centerIdx + 2] + 40));
+
+      // Pixel (100, 130) is below frontEq (y_world ~ -0.3) and covered by body
+      // over backEq (red): body must occlude backEq rather than showing red.
+      const bodyOverBackIdx = (130 * 200 + 100) * 4;
+      expect(
+        rgba[bodyOverBackIdx] - rgba[bodyOverBackIdx + 2],
+        lessThan(25),
+      );
     });
   });
 }

@@ -609,10 +609,11 @@ void main() {
     test(
         'catches synthetic body-equipment occlusion by default, surfaces viewpoint in reports, renders sheet, and skips with --no-occlusion',
         () async {
-      // Body triangle at z=+0.20, equipment triangle at z=+0.10, default camera at +X.
-      // Geometry is completely valid; `front` view exposes body/equipment bleed.
-      final synRig = _buildZPlaneRig(z: 0.20);
-      final eqBytes = _buildZPlaneEquipment(z: 0.10);
+      // Tilted body rig on z=-2.0*y (avgZ=-0.133 < 0.0, lower apex at z=+0.80
+      // in front of body-average depth) vs flat equipment on z=0.0, default
+      // camera at +X. Geometry is edge-on from +X; `front` view exposes bleed.
+      final synRig = _buildZPlaneRig(z: 0);
+      final eqBytes = _buildFlatZPlaneEquipment();
       final clipBytes = _buildZPlaneClip(
         rigHash: synRig.sha256Hex,
         stationary: 'bench',
@@ -781,15 +782,18 @@ void main() {
 ({String json, Uint8List bin, String sha256Hex}) _buildZPlaneRig({
   required double z,
 }) {
+  // Lies on z = -2.0 * y (collinear/zero-area from +X), with avgZ = -0.133 < 0.0
+  // so painter's algorithm sorts body before z = 0 equipment while y < 0
+  // extends in front of equipment (up to z = +0.80).
   final weld = Uint16List.fromList([0, 1, 2]);
   final uv = Uint16List.fromList([0, 0, 65535, 0, 32768, 65535]);
   final indices = Uint16List.fromList([0, 1, 2]);
   final spans = Uint8List.fromList([1, 1, 1]);
   final bones = Uint8List.fromList([0, 0, 0]);
   final bind = Float32List.fromList([
-    -0.45, -0.45, z, 1.0, //
-    0.45, -0.45, z, 1.0, //
-    0.0, 0.45, z, 1.0, //
+    -0.38, 0.30, z - 0.60, 1.0, //
+    0.0, -0.40, z + 0.80, 1.0, //
+    0.38, 0.30, z - 0.60, 1.0, //
   ]);
 
   final builder = BytesBuilder();
@@ -822,11 +826,12 @@ void main() {
   return (json: jsonStr, bin: bin, sha256Hex: sha256Hex);
 }
 
-({String json, Uint8List bin}) _buildZPlaneEquipment({required double z}) {
+({String json, Uint8List bin}) _buildFlatZPlaneEquipment() {
+  // Flat equipment on z = 0.0 (collinear/zero-area from +X).
   final positions = Float32List.fromList([
-    -0.35, -0.35, z, //
-    0.35, -0.35, z, //
-    0.0, 0.35, z, //
+    -0.45, -0.45, 0.0, //
+    0.45, -0.45, 0.0, //
+    0.0, 0.45, 0.0, //
   ]);
   final normals = Float32List.fromList([
     0, 0, 1, //
