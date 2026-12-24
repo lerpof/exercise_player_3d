@@ -1,6 +1,6 @@
 # Headless Animation Self-Evaluation CLI
 
-Dev-only pipeline in `tool/` (excluded from pub.dev via `.pubignore`) that validates `TTF1` exercise animations across `good` and mistake modes (`AnimationValidator`) and renders labeled PNG contact sheets (`ContactSheetRenderer`).
+Dev-only pipeline in `tool/` (excluded from pub.dev via `.pubignore`) that validates `TTF1` exercise animations across `good` and mistake modes (`AnimationValidator` + `OcclusionValidator`) and renders labeled PNG contact sheets (`ContactSheetRenderer`).
 
 ## Usage
 
@@ -33,7 +33,14 @@ fvm dart run tool/eval.dart --all --frame-stride 2 --fail-on-warning
 - `--out-dir <path>`: Report and PNG output directory (default: `build/eval/`, gitignored).
 - `--frame-stride <n>`: Evaluate every `n`-th frame, `>= 1` (default: `1`).
 - `--fail-on-warning`: Exit `1` when warnings are detected even without errors.
+- `--no-occlusion`: Skip the software Z-buffer occlusion check (geometry/kinematics only).
 - `-h`, `--help`: Print usage and exit `0`.
+
+## Occlusion Checks & Anomaly Overlay
+
+- By default, `OcclusionValidator` runs a single-pass software Z-buffer oracle matched to the contact-sheet tile aspect ratio (`160x147` for default `400x368` scene tiles) across sampled keyframes (`0%`, `25%`, `50%`, `75%`) and 4 camera viewpoints (`default`, `front`, `orbit+90`, `orbit-90`) to detect `bodyEquipmentOcclusion` and `equipmentSelfOcclusion` (zero-equipment clips short-circuit in O(1)).
+- Flagged occlusion viewpoints appear in `report.json` (`viewpoint`) and `report.md` (`View` column).
+- When a mode's worst anomaly is an occlusion defect, `ContactSheetRenderer` renders the `[ANOMALY <viewpoint>]` tile from that failing camera angle and composites a semi-transparent red (`#FF2D20`) pixel mask over the mis-occluded pixels.
 
 ## Outputs & Caching
 

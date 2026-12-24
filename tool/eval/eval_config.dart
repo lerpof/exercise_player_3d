@@ -60,6 +60,7 @@ class EvalConfig {
     this.outDir = defaultOutDir,
     this.frameStride = 1,
     this.failOnWarning = false,
+    this.checkOcclusion = true,
     this.showHelp = false,
   }) : assert(frameStride >= 1, 'frameStride must be >= 1');
 
@@ -91,6 +92,7 @@ class EvalConfig {
       outDir: json['outDir'] as String? ?? defaultOutDir,
       frameStride: frameStride,
       failOnWarning: json['failOnWarning'] as bool? ?? false,
+      checkOcclusion: json['checkOcclusion'] as bool? ?? true,
     );
   }
 
@@ -110,6 +112,7 @@ class EvalConfig {
     var outDir = defaultOutDir;
     var frameStride = 1;
     var failOnWarning = false;
+    var checkOcclusion = true;
 
     void setSelection(EvalSelectionMode mode, String flag) {
       if (selectionMode != null && selectionMode != mode) {
@@ -232,6 +235,9 @@ class EvalConfig {
         case '--fail-on-warning':
           rejectInline();
           failOnWarning = true;
+        case '--no-occlusion':
+          rejectInline();
+          checkOcclusion = false;
         default:
           throw FormatException(
             flag.startsWith('-')
@@ -258,6 +264,7 @@ class EvalConfig {
       outDir: outDir,
       frameStride: frameStride,
       failOnWarning: failOnWarning,
+      checkOcclusion: checkOcclusion,
     );
   }
 
@@ -289,6 +296,7 @@ Options:
   --out-dir <path>             Report and PNG output directory (default: build/eval/)
   --frame-stride <n>           Evaluate every n-th frame, >= 1 (default: 1)
   --fail-on-warning            Exit 1 when warnings are found without errors
+  --no-occlusion               Skip software Z-buffer occlusion checks (geometry only)
   -h, --help                   Show this help text and exit
 
 Examples:
@@ -327,6 +335,9 @@ Examples:
   /// Whether warning-only clips cause a non-zero exit code.
   final bool failOnWarning;
 
+  /// Whether software Z-buffer occlusion checks run after geometry validation.
+  final bool checkOcclusion;
+
   /// Whether `--help` / `-h` was requested.
   final bool showHelp;
 
@@ -342,6 +353,7 @@ Examples:
         'outDir': outDir,
         'frameStride': frameStride,
         'failOnWarning': failOnWarning,
+        'checkOcclusion': checkOcclusion,
       };
 
   static T _parseEnum<T extends Enum>(

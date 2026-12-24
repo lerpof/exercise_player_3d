@@ -1,10 +1,15 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:exercise_player_3d/exercise_player_3d.dart';
+import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
+import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../tool/eval/animation_validator.dart';
 import '../../tool/eval/contact_sheet_renderer.dart';
+import '../../tool/eval/occlusion_validator.dart';
 import '../test_helpers.dart';
 
 Future<({int width, int height, Uint8List rgba})> _decodePngRgba(
@@ -414,5 +419,377 @@ void main() {
         expect(diffCount, greaterThan(50));
       },
     );
+
+    test(
+      'highlightViewpoint and occlusionOverlay tint anomaly tile with red mask and rotate viewpoint',
+      () async {
+        final assets = _buildSyntheticAssets();
+        const renderer = ContactSheetRenderer(
+          tileWidth: 160,
+          tileHeight: 160,
+          captionHeight: 20,
+        );
+
+        // Synthetic 16x16 mask with the center 8x8 quadrant marked as bodyEquipment bleed.
+        final mask = Uint8List(16 * 16);
+        for (var y = 4; y < 12; y++) {
+          for (var x = 4; x < 12; x++) {
+            mask[y * 16 + x] = OcclusionFrameResult.maskBodyEquipment;
+          }
+        }
+        final overlay = OcclusionFrameResult(
+          width: 16,
+          height: 16,
+          viewpoint: OcclusionViewpoint.orbitPlus90,
+          coveredPixels: 256,
+          bodyEquipmentWrongPixels: 64,
+          equipmentSelfWrongPixels: 0,
+          maxBodyEquipmentDepthError: 0.1,
+          maxEquipmentSelfDepthError: 0,
+          mask: mask,
+        );
+
+        final defaultAnglePng = await renderer.render(
+          assets: assets,
+          exerciseId: 'synthetic-press',
+          sex: ExerciseSex.male,
+          highlightFrame: 1,
+          anomalySummary: 'occlusion bleed',
+        );
+        final rotatedUnmaskedPng = await renderer.render(
+          assets: assets,
+          exerciseId: 'synthetic-press',
+          sex: ExerciseSex.male,
+          highlightFrame: 1,
+          highlightViewpoint: OcclusionViewpoint.orbitPlus90,
+          anomalySummary: 'occlusion bleed',
+        );
+        final rotatedMaskedPng = await renderer.render(
+          assets: assets,
+          exerciseId: 'synthetic-press',
+          sex: ExerciseSex.male,
+          highlightFrame: 1,
+          highlightViewpoint: OcclusionViewpoint.orbitPlus90,
+          occlusionOverlay: overlay,
+          anomalySummary: 'occlusion bleed',
+        );
+
+        expect(rotatedMaskedPng.sublist(0, 8), equals(pngMagic));
+        final defaultAngle = await _decodePngRgba(defaultAnglePng);
+        final rotatedUnmasked = await _decodePngRgba(rotatedUnmaskedPng);
+        final rotatedMasked = await _decodePngRgba(rotatedMaskedPng);
+
+        expect(rotatedMasked.width, equals(320));
+        expect(rotatedMasked.height, equals(480));
+
+        // Tile 4 (bottom-left: x 0..160, y 320..480) differs when viewpoint changes.
+        var viewpointSceneDiffs = 0;
+        for (var y = 340; y < 480; y++) {
+          for (var x = 0; x < 160; x++) {
+            final i = (y * rotatedUnmasked.width + x) * 4;
+            if (defaultAngle.rgba[i] != rotatedUnmasked.rgba[i] ||
+                defaultAngle.rgba[i + 1] != rotatedUnmasked.rgba[i + 1] ||
+                defaultAngle.rgba[i + 2] != rotatedUnmasked.rgba[i + 2]) {
+              viewpointSceneDiffs++;
+            }
+          }
+        }
+        expect(viewpointSceneDiffs, greaterThan(50));
+
+        // Red overlay tints the masked center quadrant of tile 4 without altering unmasked pixels.
+        var redTintedPixels = 0;
+        var unmaskedCornerDiffs = 0;
+        for (var y = 340; y < 480; y++) {
+          for (var x = 0; x < 160; x++) {
+            final i = (y * rotatedMasked.width + x) * 4;
+            final dr = rotatedMasked.rgba[i] - rotatedUnmasked.rgba[i];
+            final dg = rotatedMasked.rgba[i + 1] - rotatedUnmasked.rgba[i + 1];
+            final db = rotatedMasked.rgba[i + 2] - rotatedUnmasked.rgba[i + 2];
+            if (dr != 0 || dg != 0 || db != 0) {
+              // Masked pixels sit in center (x in [40..120), y in [375..445)).
+              if (x < 30 || x > 130 || y < 365 || y > 455) {
+                unmaskedCornerDiffs++;
+              }
+              if (dr >= 5 &&
+                  dg < -30 &&
+                  db < -30 &&
+                  rotatedMasked.rgba[i] > rotatedMasked.rgba[i + 1] &&
+                  rotatedMasked.rgba[i] > rotatedMasked.rgba[i + 2]) {
+                redTintedPixels++;
+              }
+            }
+          }
+        }
+        expect(unmaskedCornerDiffs, equals(0));
+        expect(redTintedPixels, greaterThan(500));
+      },
+    );
+
+    test(
+      'aligns real OcclusionValidator mask pixels on non-square tile aspect ratio',
+      () async {
+        // Non-square 160x120 scene viewport (tileHeight=160, captionHeight=40).
+        const renderer = ContactSheetRenderer(
+          tileWidth: 160,
+          tileHeight: 160,
+          captionHeight: 40,
+        );
+        const sceneW = 160;
+        const sceneH = 120;
+        final assets = _buildOffCenterOcclusionAssets();
+        final skin = SkinningEngine(clip: assets.clip, rig: assets.rig);
+        final assembler = SceneAssembler(assets: assets, skin: skin);
+
+        final validator = OcclusionValidator(
+          rasterHeight: sceneH,
+        );
+        final overlay = validator.inspectFrame(
+          skin: skin,
+          assembler: assembler,
+          frame: 0,
+          targetKind: AnomalyKind.bodyEquipmentOcclusion,
+        );
+        expect(overlay.width, sceneW);
+        expect(overlay.height, sceneH);
+        expect(overlay.bodyEquipmentWrongPixels, greaterThan(50));
+
+        // Compute exact bounding box of the real mask.
+        var maskMinX = sceneW;
+        var maskMaxX = -1;
+        var maskMinY = sceneH;
+        var maskMaxY = -1;
+        for (var y = 0; y < sceneH; y++) {
+          for (var x = 0; x < sceneW; x++) {
+            if (overlay.mask[y * sceneW + x] !=
+                OcclusionFrameResult.maskClean) {
+              if (x < maskMinX) maskMinX = x;
+              if (x > maskMaxX) maskMaxX = x;
+              if (y < maskMinY) maskMinY = y;
+              if (y > maskMaxY) maskMaxY = y;
+            }
+          }
+        }
+        // Triangle sits in upper-right quadrant, away from origin and lower-left.
+        expect(maskMinX, greaterThan(sceneW ~/ 2));
+        expect(maskMaxY, lessThan(sceneH ~/ 2));
+
+        final unmasked = await _decodePngRgba(
+          await renderer.render(
+            assets: assets,
+            exerciseId: 'off-center-occ',
+            sex: ExerciseSex.male,
+            highlightFrame: 0,
+            highlightViewpoint: OcclusionViewpoint.defaultView,
+            highlightMuscles: false,
+          ),
+        );
+        final masked = await _decodePngRgba(
+          await renderer.render(
+            assets: assets,
+            exerciseId: 'off-center-occ',
+            sex: ExerciseSex.male,
+            highlightFrame: 0,
+            highlightViewpoint: OcclusionViewpoint.defaultView,
+            occlusionOverlay: overlay,
+            highlightMuscles: false,
+          ),
+        );
+
+        // Tile 4 scene region is x in [0..160), y in [360..480).
+        const tile4SceneTop = 2 * 160 + 40;
+        var diffPixels = 0;
+        var outsideMaskDiffs = 0;
+        for (var y = 0; y < sceneH; y++) {
+          for (var x = 0; x < sceneW; x++) {
+            final i = ((tile4SceneTop + y) * masked.width + x) * 4;
+            final changed = masked.rgba[i] != unmasked.rgba[i] ||
+                masked.rgba[i + 1] != unmasked.rgba[i + 1] ||
+                masked.rgba[i + 2] != unmasked.rgba[i + 2];
+            if (changed) {
+              diffPixels++;
+              if (x < maskMinX ||
+                  x > maskMaxX ||
+                  y < maskMinY ||
+                  y > maskMaxY) {
+                outsideMaskDiffs++;
+              }
+            }
+          }
+        }
+        expect(diffPixels, greaterThan(50));
+        expect(outsideMaskDiffs, equals(0));
+      },
+    );
+
+    test(
+      'keeps base and defaultView anomaly tile aligned when header camera is null',
+      () async {
+        final assets = _buildOffCenterOcclusionAssets(includeCamera: false);
+        const renderer = ContactSheetRenderer(
+          tileWidth: 120,
+          tileHeight: 120,
+          captionHeight: 20,
+        );
+        final decoded = await _decodePngRgba(
+          await renderer.render(
+            assets: assets,
+            exerciseId: 'no-cam',
+            sex: ExerciseSex.male,
+            highlightFrame: 0,
+            highlightViewpoint: OcclusionViewpoint.defaultView,
+            highlightMuscles: false,
+          ),
+        );
+
+        // Tile 0 (frame 0) scene: x in [0..120), y in [20..120).
+        // Tile 4 (frame 0 anomaly, defaultView) scene: x in [0..120), y in [260..360).
+        // Exclude the 3px red anomaly border drawn along left/right/bottom edges.
+        var diffs = 0;
+        for (var y = 0; y < 97; y++) {
+          for (var x = 3; x < 117; x++) {
+            final i0 = ((20 + y) * decoded.width + x) * 4;
+            final i4 = ((260 + y) * decoded.width + x) * 4;
+            if (decoded.rgba[i0] != decoded.rgba[i4] ||
+                decoded.rgba[i0 + 1] != decoded.rgba[i4 + 1] ||
+                decoded.rgba[i0 + 2] != decoded.rgba[i4 + 2]) {
+              diffs++;
+            }
+          }
+        }
+        expect(diffs, equals(0));
+      },
+    );
   });
+}
+
+ExerciseSceneAssets _buildOffCenterOcclusionAssets({
+  bool includeCamera = true,
+}) {
+  final weld = Uint16List.fromList([0, 1, 2]);
+  final uv = Uint16List.fromList([0, 0, 65535, 0, 32768, 65535]);
+  final indices = Uint16List.fromList([0, 1, 2]);
+  final spans = Uint8List.fromList([1, 1, 1]);
+  final bones = Uint8List.fromList([0, 0, 0]);
+  // Body triangle in upper-right quadrant at z=+0.15.
+  final bind = Float32List.fromList([
+    0.05, 0.05, 0.15, 1.0, //
+    0.55, 0.05, 0.15, 1.0, //
+    0.30, 0.45, 0.15, 1.0, //
+  ]);
+  final rigBuilder = BytesBuilder();
+  final rigLayout = <String, List<int>>{};
+  void addRig(String name, TypedData data, {int align = 4}) {
+    final rem = rigBuilder.length % align;
+    if (rem != 0) rigBuilder.add(Uint8List(align - rem));
+    final off = rigBuilder.length;
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    rigBuilder.add(bytes);
+    rigLayout[name] = [off, bytes.length];
+  }
+
+  addRig('weld', weld, align: 2);
+  addRig('uv', uv, align: 2);
+  addRig('indices', indices, align: 2);
+  addRig('spans', spans, align: 1);
+  addRig('bones', bones, align: 1);
+  addRig('bind', bind);
+  final rigBin = rigBuilder.toBytes();
+  final rigHash = RigParser.computeSha256(rigBin);
+  final rig = RigParser.parse(
+    headerJson: jsonEncode({
+      'layout': rigLayout,
+      'joints': ['pelvis'],
+      'counts': [3],
+      'colors': [0xBDC6C7],
+    }),
+    binary: rigBin,
+  );
+
+  // Smaller equipment triangle directly behind body in same 31.25cm band (z=+0.05).
+  final pos = Float32List.fromList([
+    0.15, 0.10, 0.05, //
+    0.45, 0.10, 0.05, //
+    0.30, 0.35, 0.05, //
+  ]);
+  final nrm = Float32List.fromList([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  final eqBuilder = BytesBuilder();
+  final eqLayout = <String, List<int>>{};
+  void addEq(String name, TypedData data, {int align = 4}) {
+    final rem = eqBuilder.length % align;
+    if (rem != 0) eqBuilder.add(Uint8List(align - rem));
+    final off = eqBuilder.length;
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    eqBuilder.add(bytes);
+    eqLayout[name] = [off, bytes.length];
+  }
+
+  addEq('positions', pos);
+  addEq('normals', nrm);
+  addEq('indices', indices, align: 2);
+  final eq = EquipmentParser.parse(
+    headerJson: jsonEncode({
+      'layout': eqLayout,
+      'counts': [3],
+      'colors': [0xD4D4D4],
+    }),
+    binary: eqBuilder.toBytes(),
+  );
+
+  final depth = Float32List.fromList([0.0, 0.5]);
+  final good = Float32List.fromList([
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, //
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, //
+  ]);
+  final faces = Uint16List.fromList([0]);
+  final clipBuilder = BytesBuilder();
+  final clipLayout = <String, List<int>>{};
+  void addClip(String name, TypedData data, {int align = 4}) {
+    final rem = clipBuilder.length % align;
+    if (rem != 0) clipBuilder.add(Uint8List(align - rem));
+    final off = clipBuilder.length;
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    clipBuilder.add(bytes);
+    clipLayout[name] = [off, bytes.length];
+  }
+
+  addClip('depth', depth);
+  addClip('good', good);
+  addClip('faces', faces, align: 2);
+  final clipBytes = buildSyntheticTtf1(
+    header: <String, Object?>{
+      'rig': 'occ-rig',
+      'rigHash': rigHash,
+      'fps': 30,
+      'steps': [
+        [0],
+      ],
+      'paths': {'good': 'good'},
+      'counts': [3],
+      'colors': [0xBDC6C7],
+      if (includeCamera)
+        'camera': {
+          'center': [0.0, 0.0, 0.0],
+          'from': [0.0, 0.0, 1.0],
+          'height': 1.2,
+          'width': 1.2,
+        },
+      'bounds': [
+        [-1.0, -1.0, -1.0],
+        [1.0, 1.0, 1.0],
+      ],
+      'stationary': 'eq',
+      'layout': clipLayout,
+    },
+    payload: clipBuilder.toBytes(),
+  );
+
+  return ExerciseSceneAssets(
+    clip: Ttf1Parser.parseClip(clipBytes),
+    rig: rig,
+    equipment: {'eq': eq},
+    skinBytes: Uint8List(0),
+  );
 }
