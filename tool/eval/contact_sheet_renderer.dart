@@ -114,16 +114,21 @@ class ContactSheetRenderer {
     final assembler = SceneAssembler(assets: assets, skin: skin);
     final camera = OrbitCamera();
     final headerCamera = assets.clip.header.camera;
-    if (headerCamera != null) {
-      camera.show(headerCamera, assets.clip.header.bounds);
-    }
+    final bounds = assets.clip.header.bounds;
+    OcclusionViewpoint.defaultView.applyToCamera(
+      camera,
+      framing: headerCamera,
+      bounds: bounds,
+    );
     OrbitCamera? anomalyCamera;
-    if (highlightFrame != null && highlightViewpoint != null) {
+    if (highlightFrame != null &&
+        highlightViewpoint != null &&
+        highlightViewpoint != OcclusionViewpoint.defaultView) {
       anomalyCamera = OrbitCamera();
       highlightViewpoint.applyToCamera(
         anomalyCamera,
         framing: headerCamera,
-        bounds: assets.clip.header.bounds,
+        bounds: bounds,
       );
     }
 

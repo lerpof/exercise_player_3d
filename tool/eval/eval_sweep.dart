@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
@@ -105,9 +106,18 @@ class EvalSweep {
     final results = <ClipAuditResult>[];
     final renderedSheets = <String>[];
     final seenRigs = <String>{};
+    final sceneH = math.max(1, renderer.tileHeight - renderer.captionHeight);
+    final rasterHeight = math.max(
+      1,
+      (OcclusionValidator.defaultResolution * sceneH / renderer.tileWidth)
+          .round(),
+    );
     final activeOcclusionValidator = config.checkOcclusion
         ? (occlusionValidator ??
-            OcclusionValidator(thresholds: validator.thresholds))
+            OcclusionValidator(
+              thresholds: validator.thresholds,
+              rasterHeight: rasterHeight,
+            ))
         : null;
     final occlusionRenderer =
         activeOcclusionValidator != null ? CanvasExerciseRenderer() : null;

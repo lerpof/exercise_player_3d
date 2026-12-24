@@ -29,14 +29,14 @@ class RenderDrawCall {
 @internal
 class RenderDrawOrder {
   /// Creates an immutable [RenderDrawOrder] snapshot.
-  const RenderDrawOrder({
+  RenderDrawOrder({
     required this.bodyXY,
     required this.bodyDepth,
     required this.solidXY,
     required this.solidDepth,
     required this.solidVertexInstanceIds,
-    required this.drawCalls,
-  });
+    required List<RenderDrawCall> drawCalls,
+  }) : drawCalls = List<RenderDrawCall>.unmodifiable(drawCalls);
 
   /// Screen-space XY coordinates `(x, y)` per drawn body vertex.
   final Float32List bodyXY;
@@ -85,6 +85,8 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
   Float32List _solidXY = Float32List(0);
   Float32List _solidDepth = Float32List(0);
   Int32List _solidColors = Int32List(0);
+  Int32List _solidInstanceIds = Int32List(0);
+  int _solidVertCount = 0;
 
   // Depth bucket tables for body and solid triangles.
   final Int32List _bodyBucketCounts = Int32List(_depthBuckets);
@@ -108,18 +110,22 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
 
     _drawBackdrop(canvas, size, scene);
 
-    final view = _prepareView(size, scene);
+    final ratio = size.height / size.width;
+    final vp = scene.camera.viewProjectionMatrix(ratio);
+    final m = vp.storage;
+    final halfW = size.width * 0.5;
+    final halfH = size.height * 0.5;
 
     if (scene.skin.clip.header.water == null &&
         scene.skin.clip.header.shadows.isNotEmpty) {
-      _drawShadows(canvas, size, scene, view.m, view.halfW, view.halfH);
+      _drawShadows(canvas, size, scene, m, halfW, halfH);
     }
 
-    final solid = _prepareScene(
+    final solidTriCount = _prepareScene(
       scene,
-      view.m,
-      view.halfW,
-      view.halfH,
+      m,
+      halfW,
+      halfH,
       computeLighting: true,
       collectInstanceIds: false,
     );
@@ -127,34 +133,51 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     final skinPaint = _buildSkinPaint(scene.skinImage);
     final solidPaint = Paint();
 
-    _forEachDrawBand(solid.triCount, (isBody, idxSlice) {
-      if (isBody) {
+    // Draw back-to-front in 16 interleaved depth bands so body & equipment sort cleanly.
+    for (var band = _depthBands - 1; band >= 0; band--) {
+      final bodySlice = _bandSlice(
+        _bodyBucketOffsets,
+        _bodyBucketCounts,
+        _bodySortedIdx,
+        band,
+      );
+      if (bodySlice != null) {
         final verts = ui.Vertices.raw(
           ui.VertexMode.triangles,
           _bodyXY,
           textureCoordinates: scene.skinImage != null ? _bodyUV : null,
           colors: _bodyColors,
-          indices: idxSlice,
+          indices: bodySlice,
         );
         canvas.drawVertices(
           verts,
           scene.skinImage != null ? BlendMode.modulate : BlendMode.dst,
           skinPaint,
         );
-      } else {
-        final verts = ui.Vertices.raw(
-          ui.VertexMode.triangles,
-          _solidXY,
-          colors: _solidColors,
-          indices: idxSlice,
-        );
-        canvas.drawVertices(verts, BlendMode.dst, solidPaint);
       }
-    });
+
+      if (solidTriCount > 0) {
+        final solidSlice = _bandSlice(
+          _solidBucketOffsets,
+          _solidBucketCounts,
+          _solidSortedIdx,
+          band,
+        );
+        if (solidSlice != null) {
+          final verts = ui.Vertices.raw(
+            ui.VertexMode.triangles,
+            _solidXY,
+            colors: _solidColors,
+            indices: solidSlice,
+          );
+          canvas.drawVertices(verts, BlendMode.dst, solidPaint);
+        }
+      }
+    }
 
     final waterY = scene.skin.clip.header.water;
     if (waterY != null) {
-      _drawWater(canvas, waterY, view.m, view.halfW, view.halfH);
+      _drawWater(canvas, waterY, m, halfW, halfH);
     }
   }
 
@@ -174,12 +197,17 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       );
     }
 
-    final view = _prepareView(size, scene);
-    final solid = _prepareScene(
+    final ratio = size.height / size.width;
+    final vp = scene.camera.viewProjectionMatrix(ratio);
+    final m = vp.storage;
+    final halfW = size.width * 0.5;
+    final halfH = size.height * 0.5;
+
+    final solidTriCount = _prepareScene(
       scene,
-      view.m,
-      view.halfW,
-      view.halfH,
+      m,
+      halfW,
+      halfH,
       computeLighting: false,
       collectInstanceIds: true,
     );
@@ -193,48 +221,62 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       bodyDepth[dv] = _skinDepth[weld[dv]];
     }
 
-    final solidVerts = solid.vertCount;
+    final solidVerts = _solidVertCount;
     final solidXY = solidVerts == 0
         ? Float32List(0)
         : (Float32List(solidVerts * 2)..setRange(0, solidVerts * 2, _solidXY));
     final solidDepth = solidVerts == 0
         ? Float32List(0)
         : (Float32List(solidVerts)..setRange(0, solidVerts, _solidDepth));
+    final solidInstanceIds = solidVerts == 0
+        ? Int32List(0)
+        : (Int32List(solidVerts)..setRange(0, solidVerts, _solidInstanceIds));
 
     final drawCalls = <RenderDrawCall>[];
-    _forEachDrawBand(solid.triCount, (isBody, idxSlice) {
-      drawCalls.add(
-        RenderDrawCall(
-          isBody: isBody,
-          indices: Uint16List.fromList(idxSlice),
-        ),
+    for (var band = _depthBands - 1; band >= 0; band--) {
+      final bodySlice = _bandSlice(
+        _bodyBucketOffsets,
+        _bodyBucketCounts,
+        _bodySortedIdx,
+        band,
       );
-    });
+      if (bodySlice != null) {
+        drawCalls.add(
+          RenderDrawCall(
+            isBody: true,
+            indices: Uint16List.fromList(bodySlice),
+          ),
+        );
+      }
+      if (solidTriCount > 0) {
+        final solidSlice = _bandSlice(
+          _solidBucketOffsets,
+          _solidBucketCounts,
+          _solidSortedIdx,
+          band,
+        );
+        if (solidSlice != null) {
+          drawCalls.add(
+            RenderDrawCall(
+              isBody: false,
+              indices: Uint16List.fromList(solidSlice),
+            ),
+          );
+        }
+      }
+    }
 
     return RenderDrawOrder(
       bodyXY: bodyXY,
       bodyDepth: bodyDepth,
       solidXY: solidXY,
       solidDepth: solidDepth,
-      solidVertexInstanceIds: solid.instanceIds ?? Int32List(0),
+      solidVertexInstanceIds: solidInstanceIds,
       drawCalls: drawCalls,
     );
   }
 
-  ({Float64List m, double halfW, double halfH}) _prepareView(
-    Size size,
-    RenderSceneData scene,
-  ) {
-    final ratio = size.height / size.width;
-    final vp = scene.camera.viewProjectionMatrix(ratio);
-    return (
-      m: vp.storage,
-      halfW: size.width * 0.5,
-      halfH: size.height * 0.5,
-    );
-  }
-
-  ({int vertCount, int triCount, Int32List? instanceIds}) _prepareScene(
+  int _prepareScene(
     RenderSceneData scene,
     Float64List m,
     double halfW,
@@ -268,47 +310,18 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     );
   }
 
-  void _forEachDrawBand(
-    int solidTriCount,
-    void Function(bool isBody, Uint16List idxSlice) onDrawCall,
+  static Uint16List? _bandSlice(
+    Int32List offsets,
+    Int32List counts,
+    Uint16List sortedIdx,
+    int band,
   ) {
-    // Draw back-to-front in 16 interleaved depth bands so body & equipment sort cleanly.
-    for (var band = _depthBands - 1; band >= 0; band--) {
-      final bucketHigh = (band + 1) * _bucketsPerBand - 1;
-      final bucketLow = band * _bucketsPerBand;
-
-      // Body run for this band
-      final bodyStart = _bodyBucketOffsets[bucketHigh];
-      final bodyEnd =
-          _bodyBucketOffsets[bucketLow] + _bodyBucketCounts[bucketLow];
-      if (bodyEnd > bodyStart) {
-        onDrawCall(
-          true,
-          Uint16List.sublistView(
-            _bodySortedIdx,
-            bodyStart * 3,
-            bodyEnd * 3,
-          ),
-        );
-      }
-
-      // Solid equipment run for this band
-      if (solidTriCount > 0) {
-        final solidStart = _solidBucketOffsets[bucketHigh];
-        final solidEnd =
-            _solidBucketOffsets[bucketLow] + _solidBucketCounts[bucketLow];
-        if (solidEnd > solidStart) {
-          onDrawCall(
-            false,
-            Uint16List.sublistView(
-              _solidSortedIdx,
-              solidStart * 3,
-              solidEnd * 3,
-            ),
-          );
-        }
-      }
-    }
+    final bucketHigh = (band + 1) * _bucketsPerBand - 1;
+    final bucketLow = band * _bucketsPerBand;
+    final start = offsets[bucketHigh];
+    final end = offsets[bucketLow] + counts[bucketLow];
+    if (end <= start) return null;
+    return Uint16List.sublistView(sortedIdx, start * 3, end * 3);
   }
 
   void _drawBackdrop(Canvas canvas, Size size, RenderSceneData scene) {
@@ -592,7 +605,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     }
   }
 
-  ({int vertCount, int triCount, Int32List? instanceIds}) _prepareSolids(
+  int _prepareSolids(
     RenderSceneData scene,
     Float64List m,
     double halfW,
@@ -612,11 +625,8 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       totalTris += inst.mesh.triangleCount;
     }
     if (totalTris == 0) {
-      return (
-        vertCount: 0,
-        triCount: 0,
-        instanceIds: collectInstanceIds ? Int32List(0) : null,
-      );
+      _solidVertCount = 0;
+      return 0;
     }
 
     if (_solidXY.length < totalVerts * 2) {
@@ -631,8 +641,9 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _solidTriBuckets = Uint16List(totalTris);
       _solidSortedIdx = Uint16List(totalTris * 3);
     }
-
-    final instanceIds = collectInstanceIds ? Int32List(totalVerts) : null;
+    if (collectInstanceIds && _solidInstanceIds.length < totalVerts) {
+      _solidInstanceIds = Int32List(totalVerts);
+    }
 
     var rimR = 0.0;
     var rimG = 0.0;
@@ -721,8 +732,8 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
         _solidXY[gv * 2] = (cx * 0.5 + 0.5) * halfW * 2.0;
         _solidXY[gv * 2 + 1] = (0.5 - cy * 0.5) * halfH * 2.0;
         _solidDepth[gv] = cw;
-        if (instanceIds != null) {
-          instanceIds[gv] = instIdx;
+        if (collectInstanceIds) {
+          _solidInstanceIds[gv] = instIdx;
         }
 
         if (vertColor != null) {
@@ -826,7 +837,8 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       _solidSortedIdx[dst + 2] = _solidAllIdx[t3 + 2];
     }
 
-    return (vertCount: vertBase, triCount: triBase, instanceIds: instanceIds);
+    _solidVertCount = vertBase;
+    return triBase;
   }
 
   Paint _buildSkinPaint(ui.Image? image) {

@@ -31,12 +31,12 @@ enum OcclusionViewpoint {
   /// Stable label recorded on [AnimationAnomaly.viewpoint].
   final String label;
 
-  /// Parses an [OcclusionViewpoint] from its [label] or enum `name`, returning
-  /// `null` when [value] does not match any preset.
+  /// Parses an [OcclusionViewpoint] from its [label], returning `null` when
+  /// [value] does not match any preset.
   static OcclusionViewpoint? tryParse(String? value) {
     if (value == null) return null;
     for (final v in OcclusionViewpoint.values) {
-      if (v.label == value || v.name == value) {
+      if (v.label == value) {
         return v;
       }
     }
@@ -140,30 +140,25 @@ class OcclusionFrameResult {
   final double maxEquipmentSelfDepthError;
 
   /// Row-major `width * height` mis-occlusion pixel mask (`0` = clean,
-  /// `1` = body/equipment bleed, `2` = equipment self-occlusion).
+  /// `1` = body/equipment bleed, `2` = equipment self-occlusion), or empty when
+  /// built with `buildMask: false`.
   final Uint8List mask;
-
-  /// Fraction of [coveredPixels] with body/equipment bleed.
-  double get bodyEquipmentRatio =>
-      coveredPixels > 0 ? bodyEquipmentWrongPixels / coveredPixels : 0.0;
-
-  /// Fraction of [coveredPixels] with equipment self-occlusion.
-  double get equipmentSelfRatio =>
-      coveredPixels > 0 ? equipmentSelfWrongPixels / coveredPixels : 0.0;
 }
 
 /// Pure-Dart single-pass software Z-buffer occlusion oracle consuming
 /// [CanvasExerciseRenderer.inspectDrawOrder].
 class OcclusionValidator {
   /// Creates an [OcclusionValidator].
-  const OcclusionValidator({
+  OcclusionValidator({
     this.thresholds = const ValidationThresholds(),
-    this.resolution = defaultResolution,
+    this.rasterWidth = defaultResolution,
+    this.rasterHeight = defaultResolution,
     this.sampleFractions = defaultSampleFractions,
     this.viewpoints = OcclusionViewpoint.values,
-  }) : assert(resolution > 0, 'resolution must be positive');
+  })  : assert(rasterWidth > 0, 'rasterWidth must be positive'),
+        assert(rasterHeight > 0, 'rasterHeight must be positive');
 
-  /// Default square raster resolution (`160x160`).
+  /// Default raster dimension (`160` px).
   static const int defaultResolution = 160;
 
   /// Default cycle fractions sampled per mode (`0%`, `25%`, `50%`, `75%`).
@@ -176,18 +171,29 @@ class OcclusionValidator {
 
   static const int _ownerEmpty = -1;
   static const int _ownerBody = 0;
+  static final Float32List _emptyPaintWeights = Float32List(0);
+  static final Uint8List _emptyMask = Uint8List(0);
 
   /// Thresholds governing depth epsilon, pixel floor, and warn/error ratios.
   final ValidationThresholds thresholds;
 
-  /// Square raster resolution (`resolution x resolution`).
-  final int resolution;
+  /// Raster width in pixels.
+  final int rasterWidth;
+
+  /// Raster height in pixels.
+  final int rasterHeight;
 
   /// Cycle progress fractions in `[0, 1)` sampled for each mode.
   final List<double> sampleFractions;
 
   /// Camera presets evaluated for each sampled frame.
   final List<OcclusionViewpoint> viewpoints;
+
+  // Reusable scratch buffers grown on demand to avoid per-frame GC churn.
+  Float32List _minZ = Float32List(0);
+  Int32List _trueOwner = Int32List(0);
+  Float32List _painterZ = Float32List(0);
+  Int32List _painterOwner = Int32List(0);
 
   /// Returns deduplicated frame indices corresponding to [sampleFractions] for
   /// a clip with [totalFrames] frames.
@@ -224,20 +230,23 @@ class OcclusionValidator {
       };
     }
 
+    final ownsRenderer = renderer == null;
     final activeRenderer = renderer ?? CanvasExerciseRenderer();
     final camera = OrbitCamera();
-    final paintWeights = Float32List(0);
-    return <String, List<AnimationAnomaly>>{
-      for (final mode in auditedModes)
-        mode: validateMode(
-          skin: skin,
-          assembler: assembler,
-          mode: mode,
-          renderer: activeRenderer,
-          camera: camera,
-          paintWeights: paintWeights,
-        ),
-    };
+    try {
+      return <String, List<AnimationAnomaly>>{
+        for (final mode in auditedModes)
+          mode: validateMode(
+            skin: skin,
+            assembler: assembler,
+            mode: mode,
+            renderer: activeRenderer,
+            camera: camera,
+          ),
+      };
+    } finally {
+      if (ownsRenderer) activeRenderer.dispose();
+    }
   }
 
   /// Evaluates [mode] across sampled keyframes and [viewpoints] and returns the
@@ -250,56 +259,54 @@ class OcclusionValidator {
     required String mode,
     CanvasExerciseRenderer? renderer,
     OrbitCamera? camera,
-    Float32List? paintWeights,
   }) {
     if (assembler.instances.isEmpty || skin.frames <= 0) {
       return const <AnimationAnomaly>[];
     }
 
+    final ownsRenderer = renderer == null;
     final activeRenderer = renderer ?? CanvasExerciseRenderer();
     final activeCamera = camera ?? OrbitCamera();
     final weights = <String, double>{mode: 1.0};
-    final size = Size(resolution.toDouble(), resolution.toDouble());
-    final scene = RenderSceneData(
-      skin: skin,
-      camera: activeCamera,
-      equipment: assembler.instances,
-      paintWeights: paintWeights ?? Float32List(0),
-      theme: ExerciseTheme.softBlue,
-      accent: const Color(0xFFFF5A4E),
-      isMistakeHighlight: false,
-    );
+    final size = Size(rasterWidth.toDouble(), rasterHeight.toDouble());
+    final scene = _buildScene(skin, activeCamera, assembler);
 
     final worstByKind = <AnomalyKind, AnimationAnomaly>{};
     final totalPixelsByKind = <AnomalyKind, int>{};
 
-    for (final frame in sampleFrameIndices(skin.frames)) {
-      skin.pose(frame, weights: weights);
-      assembler.updateTransforms(skin);
+    try {
+      for (final frame in sampleFrameIndices(skin.frames)) {
+        skin.pose(frame, weights: weights);
+        assembler.updateTransforms(skin);
 
-      for (final viewpoint in viewpoints) {
-        viewpoint.applyToCamera(
-          activeCamera,
-          framing: skin.clip.header.camera,
-          bounds: skin.clip.header.bounds,
-        );
-        final order = activeRenderer.inspectDrawOrder(size, scene);
-        final frameResult = evaluateDrawOrder(order, viewpoint: viewpoint);
-        final detected = classifyFrameResult(
-          frameResult,
-          mode: mode,
-          frame: frame,
-        );
-        for (final candidate in detected) {
-          totalPixelsByKind[candidate.kind] =
-              (totalPixelsByKind[candidate.kind] ?? 0) +
-                  candidate.affectedCount;
-          final current = worstByKind[candidate.kind];
-          if (current == null || compareAnomalies(candidate, current) < 0) {
-            worstByKind[candidate.kind] = candidate;
+        for (final viewpoint in viewpoints) {
+          final frameResult = _evaluateViewpoint(
+            skin: skin,
+            renderer: activeRenderer,
+            camera: activeCamera,
+            scene: scene,
+            size: size,
+            viewpoint: viewpoint,
+            buildMask: false,
+          );
+          final detected = classifyFrameResult(
+            frameResult,
+            mode: mode,
+            frame: frame,
+          );
+          for (final candidate in detected) {
+            totalPixelsByKind[candidate.kind] =
+                (totalPixelsByKind[candidate.kind] ?? 0) +
+                    candidate.affectedCount;
+            final current = worstByKind[candidate.kind];
+            if (current == null || compareAnomalies(candidate, current) < 0) {
+              worstByKind[candidate.kind] = candidate;
+            }
           }
         }
       }
+    } finally {
+      if (ownsRenderer) activeRenderer.dispose();
     }
 
     final anomalies = <AnimationAnomaly>[
@@ -310,7 +317,7 @@ class OcclusionValidator {
   }
 
   /// Rasterizes a single posed [frame] in [mode] from [viewpoint] and returns
-  /// the per-pixel mis-occlusion result and `160x160` mask.
+  /// the per-pixel mis-occlusion result and `rasterWidth x rasterHeight` mask.
   ///
   /// When [targetKind] is provided, [OcclusionFrameResult.mask] only sets
   /// non-zero entries for pixels matching that [AnomalyKind].
@@ -324,56 +331,104 @@ class OcclusionValidator {
     CanvasExerciseRenderer? renderer,
     OrbitCamera? camera,
   }) {
+    if (skin.frames <= 0 || assembler.instances.isEmpty) {
+      return OcclusionFrameResult(
+        width: rasterWidth,
+        height: rasterHeight,
+        viewpoint: viewpoint,
+        coveredPixels: 0,
+        bodyEquipmentWrongPixels: 0,
+        equipmentSelfWrongPixels: 0,
+        maxBodyEquipmentDepthError: 0,
+        maxEquipmentSelfDepthError: 0,
+        mask: _emptyMask,
+      );
+    }
+
+    final ownsRenderer = renderer == null;
     final activeRenderer = renderer ?? CanvasExerciseRenderer();
     final activeCamera = camera ?? OrbitCamera();
-    final clampedFrame = skin.frames > 0 ? frame.clamp(0, skin.frames - 1) : 0;
-    skin.pose(clampedFrame, weights: <String, double>{mode: 1.0});
-    assembler.updateTransforms(skin);
-    viewpoint.applyToCamera(
-      activeCamera,
-      framing: skin.clip.header.camera,
-      bounds: skin.clip.header.bounds,
-    );
-    final size = Size(resolution.toDouble(), resolution.toDouble());
-    final order = activeRenderer.inspectDrawOrder(
-      size,
+    try {
+      final clampedFrame = frame.clamp(0, skin.frames - 1);
+      skin.pose(clampedFrame, weights: <String, double>{mode: 1.0});
+      assembler.updateTransforms(skin);
+      return _evaluateViewpoint(
+        skin: skin,
+        renderer: activeRenderer,
+        camera: activeCamera,
+        scene: _buildScene(skin, activeCamera, assembler),
+        size: Size(rasterWidth.toDouble(), rasterHeight.toDouble()),
+        viewpoint: viewpoint,
+        targetKind: targetKind,
+        buildMask: true,
+      );
+    } finally {
+      if (ownsRenderer) activeRenderer.dispose();
+    }
+  }
+
+  RenderSceneData _buildScene(
+    SkinningEngine skin,
+    OrbitCamera camera,
+    SceneAssembler assembler,
+  ) =>
       RenderSceneData(
         skin: skin,
-        camera: activeCamera,
+        camera: camera,
         equipment: assembler.instances,
-        paintWeights: Float32List(0),
+        paintWeights: _emptyPaintWeights,
         theme: ExerciseTheme.softBlue,
         accent: const Color(0xFFFF5A4E),
         isMistakeHighlight: false,
-      ),
+      );
+
+  OcclusionFrameResult _evaluateViewpoint({
+    required SkinningEngine skin,
+    required CanvasExerciseRenderer renderer,
+    required OrbitCamera camera,
+    required RenderSceneData scene,
+    required Size size,
+    required OcclusionViewpoint viewpoint,
+    required bool buildMask,
+    AnomalyKind? targetKind,
+  }) {
+    viewpoint.applyToCamera(
+      camera,
+      framing: skin.clip.header.camera,
+      bounds: skin.clip.header.bounds,
     );
+    final order = renderer.inspectDrawOrder(size, scene);
     return evaluateDrawOrder(
       order,
       viewpoint: viewpoint,
       targetKind: targetKind,
+      buildMask: buildMask,
     );
   }
 
   /// Rasterizes [order] in a single pass, updating both the ground-truth Z-buffer
-  /// and painter-order buffer, and returns pixel counts plus the mis-occlusion
-  /// [OcclusionFrameResult.mask].
+  /// and painter-order buffer, and returns pixel counts plus the optional
+  /// mis-occlusion [OcclusionFrameResult.mask].
   OcclusionFrameResult evaluateDrawOrder(
     RenderDrawOrder order, {
     OcclusionViewpoint viewpoint = OcclusionViewpoint.defaultView,
     AnomalyKind? targetKind,
+    bool buildMask = true,
   }) {
-    final width = resolution;
-    final height = resolution;
+    final width = rasterWidth;
+    final height = rasterHeight;
     final pixelCount = width * height;
 
-    final minZ = Float64List(pixelCount)
-      ..fillRange(0, pixelCount, double.infinity);
-    final trueOwner = Int32List(pixelCount)
-      ..fillRange(0, pixelCount, _ownerEmpty);
-    final painterZ = Float64List(pixelCount)
-      ..fillRange(0, pixelCount, double.infinity);
-    final painterOwner = Int32List(pixelCount)
-      ..fillRange(0, pixelCount, _ownerEmpty);
+    if (_minZ.length < pixelCount) {
+      _minZ = Float32List(pixelCount);
+      _trueOwner = Int32List(pixelCount);
+      _painterZ = Float32List(pixelCount);
+      _painterOwner = Int32List(pixelCount);
+    }
+    final minZ = _minZ..fillRange(0, pixelCount, double.infinity);
+    final trueOwner = _trueOwner..fillRange(0, pixelCount, _ownerEmpty);
+    final painterZ = _painterZ..fillRange(0, pixelCount, double.infinity);
+    final painterOwner = _painterOwner..fillRange(0, pixelCount, _ownerEmpty);
 
     for (final call in order.drawCalls) {
       final isBody = call.isBody;
@@ -482,12 +537,14 @@ class OcclusionValidator {
       }
     }
 
-    final mask = Uint8List(pixelCount);
+    final mask = buildMask ? Uint8List(pixelCount) : _emptyMask;
     final epsilon = thresholds.occlusionDepthEpsilonMeters;
-    final includeBodyEq =
-        targetKind == null || targetKind == AnomalyKind.bodyEquipmentOcclusion;
-    final includeEqSelf =
-        targetKind == null || targetKind == AnomalyKind.equipmentSelfOcclusion;
+    final includeBodyEq = buildMask &&
+        (targetKind == null ||
+            targetKind == AnomalyKind.bodyEquipmentOcclusion);
+    final includeEqSelf = buildMask &&
+        (targetKind == null ||
+            targetKind == AnomalyKind.equipmentSelfOcclusion);
 
     var coveredPixels = 0;
     var bodyEqWrong = 0;
@@ -610,7 +667,7 @@ class OcclusionValidator {
       threshold: threshold,
       affectedCount: wrongPixels,
       viewpoint: viewpoint.label,
-      detail: 'view=${viewpoint.label} $wrongPixels/${coveredPixels}px '
+      detail: '$wrongPixels/${coveredPixels}px '
           '(${(ratio * 100).toStringAsFixed(2)}%) $label '
           '(max Δz=${maxDepthError.toStringAsFixed(3)}m)',
     );

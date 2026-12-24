@@ -278,6 +278,12 @@ void main() {
       // 3. Near band body (indices [3, 4, 5])
       // 4. Near band solid (nearEq -> vertices 0, 1, 2)
       expect(order.drawCalls, hasLength(4));
+      expect(
+        () => order.drawCalls.add(
+          RenderDrawCall(isBody: true, indices: Uint16List(0)),
+        ),
+        throwsUnsupportedError,
+      );
       expect(order.drawCalls[0].isBody, isTrue);
       expect(order.drawCalls[0].indices, orderedEquals([0, 1, 2]));
       expect(order.drawCalls[1].isBody, isFalse);

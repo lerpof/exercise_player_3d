@@ -214,6 +214,8 @@ void main() {
         OcclusionViewpoint.tryParse('orbit-90'),
         OcclusionViewpoint.orbitMinus90,
       );
+      expect(OcclusionViewpoint.tryParse('defaultView'), isNull);
+      expect(OcclusionViewpoint.tryParse('orbitPlus90'), isNull);
       expect(OcclusionViewpoint.tryParse('unknown'), isNull);
       expect(OcclusionViewpoint.tryParse(null), isNull);
     });
@@ -268,9 +270,8 @@ void main() {
     test(
         'clean non-overlapping body + equipment scene passes with zero anomalies',
         () {
-      // Body triangle on the left, equipment triangle on the right, separated across all views
-      // by depth ordering (equipment clearly in front at z=+0.5 vs body at z=-0.5 when viewed
-      // from front, and separated in Y so side views do not overlap either).
+      // Equipment triangle above (y in [0.25, 0.55]), body triangle below
+      // (y in [-0.55, -0.25]), so they stay separated from every viewpoint.
       final eq = _buildCustomEquipment(
         positions: [
           -0.3, 0.25, 0.0, //
@@ -291,7 +292,7 @@ void main() {
         stationary: 'eq',
       );
 
-      const validator = OcclusionValidator();
+      final validator = OcclusionValidator();
       final anomalies = validator.validateMode(
         skin: scene.skin,
         assembler: scene.assembler,
@@ -317,13 +318,96 @@ void main() {
       );
 
       expect(scene.assembler.instances, isEmpty);
-      const validator = OcclusionValidator();
+      final validator = OcclusionValidator();
       final anomalies = validator.validateMode(
         skin: scene.skin,
         assembler: scene.assembler,
         mode: 'good',
       );
       expect(anomalies, isEmpty);
+
+      final inspected = validator.inspectFrame(
+        skin: scene.skin,
+        assembler: scene.assembler,
+        frame: 0,
+      );
+      expect(inspected.coveredPixels, 0);
+      expect(inspected.mask, isEmpty);
+    });
+
+    test('inspectFrame guards 0-frame clips before calling skin.pose', () {
+      final builtRig = _buildCustomRig(
+        skinPoints: [0, 0, 0, 0.5, 0, 0, 0, 0.5, 0],
+        weld: [0, 1, 2],
+        indices: [0, 1, 2],
+      );
+      final eq = _buildCustomEquipment(
+        positions: [0, 0, 0.1, 0.3, 0, 0.1, 0, 0.3, 0.1],
+        indices: [0, 1, 2],
+      );
+      final depth = Float32List(0);
+      final good = Float32List.fromList([
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, //
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, //
+      ]);
+      final faces = Uint16List.fromList([0]);
+      final builder = BytesBuilder();
+      final layout = <String, List<int>>{};
+      void addSection(String name, TypedData data, {int align = 4}) {
+        final rem = builder.length % align;
+        if (rem != 0) builder.add(Uint8List(align - rem));
+        final offset = builder.length;
+        final bytes =
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        builder.add(bytes);
+        layout[name] = [offset, bytes.length];
+      }
+
+      addSection('depth', depth);
+      addSection('good', good);
+      addSection('faces', faces, align: 2);
+      final clip = Ttf1Parser.parseClip(
+        buildSyntheticTtf1(
+          header: <String, Object?>{
+            'rig': 'test-rig',
+            'rigHash': builtRig.sha256Hex,
+            'fps': 30,
+            'steps': [
+              [0],
+            ],
+            'paths': {'good': 'good'},
+            'counts': [3],
+            'colors': [0xBDC6C7],
+            'stationary': 'eq',
+            'layout': layout,
+          },
+          payload: builder.toBytes(),
+        ),
+      );
+      final skin = SkinningEngine(clip: clip, rig: builtRig.rig);
+      final assembler = SceneAssembler(
+        assets: ExerciseSceneAssets(
+          clip: clip,
+          rig: builtRig.rig,
+          equipment: {'eq': eq},
+          skinBytes: Uint8List(0),
+        ),
+        skin: skin,
+      );
+      final validator = OcclusionValidator(rasterWidth: 80, rasterHeight: 60);
+      final res = validator.inspectFrame(
+        skin: skin,
+        assembler: assembler,
+        frame: 0,
+        viewpoint: OcclusionViewpoint.front,
+      );
+      expect(res.width, 80);
+      expect(res.height, 60);
+      expect(res.viewpoint, OcclusionViewpoint.front);
+      expect(res.coveredPixels, 0);
+      expect(res.bodyEquipmentWrongPixels, 0);
+      expect(res.equipmentSelfWrongPixels, 0);
+      expect(res.mask, isEmpty);
     });
 
     test(
@@ -353,7 +437,7 @@ void main() {
         stationary: 'eq',
       );
 
-      const validator = OcclusionValidator();
+      final validator = OcclusionValidator();
       final anomalies = validator.validateMode(
         skin: scene.skin,
         assembler: scene.assembler,
@@ -365,6 +449,7 @@ void main() {
       expect(anomaly.kind, AnomalyKind.bodyEquipmentOcclusion);
       expect(anomaly.severity, AnomalySeverity.error);
       expect(anomaly.viewpoint, 'default');
+      expect(anomaly.detail, isNot(contains('view=')));
       expect(anomaly.metric, greaterThanOrEqualTo(0.015));
 
       final frameResult = validator.inspectFrame(
@@ -421,7 +506,7 @@ void main() {
         stationary: 'eq',
       );
 
-      const validator = OcclusionValidator(
+      final validator = OcclusionValidator(
         viewpoints: [OcclusionViewpoint.defaultView],
       );
       final anomalies = validator.validateMode(
@@ -477,7 +562,7 @@ void main() {
       );
 
       // Clean from default view alone.
-      const defaultOnly = OcclusionValidator(
+      final defaultOnly = OcclusionValidator(
         viewpoints: [OcclusionViewpoint.defaultView],
       );
       expect(
@@ -490,7 +575,7 @@ void main() {
       );
 
       // Caught when front viewpoint is included.
-      const allViews = OcclusionValidator();
+      final allViews = OcclusionValidator();
       final anomalies = allViews.validateMode(
         skin: scene.skin,
         assembler: scene.assembler,
@@ -528,7 +613,7 @@ void main() {
         stationary: 'eq',
       );
 
-      const allViews = OcclusionValidator();
+      final allViews = OcclusionValidator();
       final anomalies = allViews.validateMode(
         skin: scene.skin,
         assembler: scene.assembler,
@@ -559,7 +644,7 @@ void main() {
         ],
       );
 
-      const validator = OcclusionValidator();
+      final validator = OcclusionValidator();
       final res = validator.evaluateDrawOrder(order);
       expect(res.coveredPixels, greaterThan(0));
       expect(res.coveredPixels, lessThan(8));
@@ -569,6 +654,56 @@ void main() {
         validator.classifyFrameResult(res, mode: 'good', frame: 0),
         isEmpty,
       );
+    });
+
+    test(
+        'supports non-square raster dimensions, buildMask false, and scratch buffer reset',
+        () {
+      final validator = OcclusionValidator(rasterWidth: 120, rasterHeight: 80);
+      final order = RenderDrawOrder(
+        bodyXY: Float32List.fromList([10, 10, 10, 75, 110, 10]),
+        bodyDepth: Float32List.fromList([1.0, 1.0, 1.0]),
+        solidXY: Float32List.fromList([10, 10, 10, 75, 110, 10]),
+        solidDepth: Float32List.fromList([2.0, 2.0, 2.0]),
+        solidVertexInstanceIds: Int32List.fromList([0, 0, 0]),
+        drawCalls: [
+          RenderDrawCall(isBody: true, indices: Uint16List.fromList([0, 1, 2])),
+          RenderDrawCall(
+            isBody: false,
+            indices: Uint16List.fromList([0, 1, 2]),
+          ),
+        ],
+      );
+
+      final unmasked = validator.evaluateDrawOrder(order, buildMask: false);
+      expect(unmasked.width, 120);
+      expect(unmasked.height, 80);
+      expect(unmasked.bodyEquipmentWrongPixels, greaterThan(100));
+      expect(unmasked.mask, isEmpty);
+
+      final masked = validator.evaluateDrawOrder(order);
+      expect(masked.mask.length, 120 * 80);
+      expect(
+        masked.mask.where((v) => v != 0).length,
+        masked.bodyEquipmentWrongPixels,
+      );
+      expect(
+        masked.bodyEquipmentWrongPixels,
+        unmasked.bodyEquipmentWrongPixels,
+      );
+
+      // Reusing the same validator on an empty draw order must clear scratch buffers.
+      final emptyOrder = RenderDrawOrder(
+        bodyXY: Float32List(0),
+        bodyDepth: Float32List(0),
+        solidXY: Float32List(0),
+        solidDepth: Float32List(0),
+        solidVertexInstanceIds: Int32List(0),
+        drawCalls: const [],
+      );
+      final cleared = validator.evaluateDrawOrder(emptyOrder);
+      expect(cleared.coveredPixels, 0);
+      expect(cleared.bodyEquipmentWrongPixels, 0);
     });
 
     test(
@@ -589,7 +724,7 @@ void main() {
           ),
         ],
       );
-      const validator = OcclusionValidator();
+      final validator = OcclusionValidator();
       final epsResult = validator.evaluateDrawOrder(withinEpsilon);
       expect(epsResult.coveredPixels, greaterThan(100));
       expect(epsResult.bodyEquipmentWrongPixels, 0);

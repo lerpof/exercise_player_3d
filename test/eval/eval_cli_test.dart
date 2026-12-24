@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import '../../tool/eval/contact_sheet_renderer.dart';
 import '../../tool/eval/eval_config.dart';
 import '../../tool/eval/eval_report.dart';
 import '../../tool/eval/eval_sweep.dart';
+import '../../tool/eval/occlusion_validator.dart';
 import '../test_helpers.dart';
 
 class _TrackingDataSource extends MemoryExerciseDataSource {
@@ -638,16 +640,69 @@ void main() {
       final topAnomaly = defaultResult.report.results.single.anomalies.first;
       expect(topAnomaly.kind, AnomalyKind.bodyEquipmentOcclusion);
       expect(topAnomaly.viewpoint, 'front');
+      expect(topAnomaly.detail, isNot(contains('view=')));
       expect(
         defaultResult.renderedSheets,
         equals([
           p.join(tempOut.path, 'sheets', 'occlusion-press-male-good.png'),
         ]),
       );
-      expect(
-        File(defaultResult.renderedSheets.single).existsSync(),
-        isTrue,
+      final sheetFile = File(defaultResult.renderedSheets.single);
+      expect(sheetFile.existsSync(), isTrue);
+
+      // Verify EvalSweep composited the aspect-matched red overlay mask over the
+      // bleeding triangle region inside tile 4 (120x102 scene at y in [258..360)).
+      final assets = await ds.loadScene('occlusion-press', ExerciseSex.male);
+      final unmaskedBytes = await smallRenderer.render(
+        assets: assets,
+        exerciseId: 'occlusion-press',
+        sex: ExerciseSex.male,
+        highlightFrame: topAnomaly.frame,
+        highlightViewpoint: OcclusionViewpoint.front,
       );
+      Future<({int width, int height, Uint8List rgba})> decode(
+        Uint8List bytes,
+      ) async {
+        final codec = await ui.instantiateImageCodec(bytes);
+        try {
+          final frame = await codec.getNextFrame();
+          try {
+            final data = await frame.image.toByteData();
+            return (
+              width: frame.image.width,
+              height: frame.image.height,
+              rgba: data!.buffer
+                  .asUint8List(data.offsetInBytes, data.lengthInBytes),
+            );
+          } finally {
+            frame.image.dispose();
+          }
+        } finally {
+          codec.dispose();
+        }
+      }
+
+      final maskedImg = await decode(await sheetFile.readAsBytes());
+      final unmaskedImg = await decode(unmaskedBytes);
+      var redTintedCenter = 0;
+      var cornerDiffs = 0;
+      for (var y = 0; y < 102; y++) {
+        for (var x = 0; x < 120; x++) {
+          final i = ((258 + y) * maskedImg.width + x) * 4;
+          final dr = maskedImg.rgba[i] - unmaskedImg.rgba[i];
+          final dg = maskedImg.rgba[i + 1] - unmaskedImg.rgba[i + 1];
+          final db = maskedImg.rgba[i + 2] - unmaskedImg.rgba[i + 2];
+          if (dr != 0 || dg != 0 || db != 0) {
+            if (x < 25 || x > 95 || y < 20 || y > 82) {
+              cornerDiffs++;
+            } else if (dr > 0 && dg < 0 && db < 0) {
+              redTintedCenter++;
+            }
+          }
+        }
+      }
+      expect(cornerDiffs, equals(0));
+      expect(redTintedCenter, greaterThan(50));
 
       final reportJson = jsonDecode(
         await File(defaultResult.reportJsonPath).readAsString(),
