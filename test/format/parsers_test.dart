@@ -130,7 +130,9 @@ void main() {
 
     test('rejects invalid magic bytes and bad payload offset', () {
       expect(
-        () => Ttf1Parser.parseClip(Uint8List.fromList(utf8.encode('NOPE000012345678'))),
+        () => Ttf1Parser.parseClip(
+          Uint8List.fromList(utf8.encode('NOPE000012345678')),
+        ),
         throwsA(isA<Ttf1FormatException>()),
       );
 
@@ -165,7 +167,8 @@ void main() {
         () => RigParser.parse(
           headerJson: synthetic.json,
           binary: synthetic.bin,
-          expectedSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+          expectedSha256:
+              '0000000000000000000000000000000000000000000000000000000000000000',
         ),
         throwsA(isA<RigHashMismatchException>()),
       );

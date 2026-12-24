@@ -152,7 +152,8 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
       widget.controller != null ? widget.controller!.mistake : widget.mistake;
   bool get _effectiveWrong =>
       widget.controller != null ? widget.controller!.wrong : widget.wrong;
-  int get _effectiveMuscle => widget.controller?.selectedMuscle ?? widget.muscle;
+  int get _effectiveMuscle =>
+      widget.controller?.selectedMuscle ?? widget.muscle;
 
   @override
   void initState() {
@@ -357,8 +358,7 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
     }
 
     _isMistakeHighlight = false;
-    final muscleCount =
-        (skin.clip.header.counts.length - 1).clamp(0, 64);
+    final muscleCount = (skin.clip.header.counts.length - 1).clamp(0, 64);
     final opacity = <double>[
       for (var i = 0; i < muscleCount; i++)
         if (widget.exercise != null && i < widget.exercise!.muscles.length)
@@ -445,7 +445,9 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
     }
     _lastFocalPoint = details.localFocalPoint;
 
-    if (details.pointerCount >= 2 && details.scale != _lastScale && _lastScale > 0) {
+    if (details.pointerCount >= 2 &&
+        details.scale != _lastScale &&
+        _lastScale > 0) {
       _playback.camera.zoom(details.scale / _lastScale);
       _lastScale = details.scale;
     }

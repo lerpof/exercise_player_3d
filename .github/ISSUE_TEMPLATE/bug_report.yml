@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a defect in exercise_player_3d or its CLI/example app
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please include enough detail to reproduce the issue.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal code snippet, exercise ID, or CLI command to trigger the issue.
+      placeholder: |
+        1. Exercise ID / DataSource used:
+        2. Steps or minimal widget snippet:
+        3. Observed error or rendering output:
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Package, Flutter, and platform versions
+      description: Output of `flutter --version`, package version, and target platform (iOS, Android, Web, macOS, Windows, Linux).
+      placeholder: "exercise_player_3d 0.1.0, Flutter 3.50.3, Web (Chrome)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Relevant stack traces, console logs, or screenshots.
+      render: shell

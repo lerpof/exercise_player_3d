@@ -98,7 +98,9 @@ class SkinningEngine {
       _paths[mode] = _Path(
         samples: samples,
         keys: keys,
-        bar: (h.prop != null && h.propJoints.isEmpty && clip.hasSection('${key}Bar'))
+        bar: (h.prop != null &&
+                h.propJoints.isEmpty &&
+                clip.hasSection('${key}Bar'))
             ? clip.float32Section('${key}Bar')
             : null,
         parts: (movingParts > 0 && clip.hasSection('${key}Parts'))
@@ -112,12 +114,17 @@ class SkinningEngine {
 
     for (final mode in h.offsets) {
       final rampKey = '${mode}Ramp';
-      final middle =
-          clip.hasSection(rampKey) ? clip.float32Section(rampKey) : Float32List(0);
+      final middle = clip.hasSection(rampKey)
+          ? clip.float32Section(rampKey)
+          : Float32List(0);
       final end = clip.float32Section(mode);
       final ramp = Float32List(end.length + middle.length + end.length)
         ..setRange(end.length, end.length + middle.length, middle)
-        ..setRange(end.length + middle.length, end.length * 2 + middle.length, end);
+        ..setRange(
+          end.length + middle.length,
+          end.length * 2 + middle.length,
+          end,
+        );
       _ramps[mode] = ramp;
     }
 
@@ -266,7 +273,8 @@ class SkinningEngine {
   }
 
   /// Whether a `'tempo'` mistake plays the `'good'` form at double speed.
-  bool get rushes => _paths.containsKey('tempo') && !_timings.containsKey('tempo');
+  bool get rushes =>
+      _paths.containsKey('tempo') && !_timings.containsKey('tempo');
 
   /// Evaluates the skeleton, skin vertices, normals, bar, parts, and rigid
   /// equipment transforms for [frame] with form blend [weights].
@@ -288,7 +296,8 @@ class SkinningEngine {
       if (path == null) continue;
 
       final depthVal = _depthAt(mode, clampedFrame, weights);
-      final x = (depthVal * (path.keys - 1)).clamp(0.0, (path.keys - 1).toDouble());
+      final x =
+          (depthVal * (path.keys - 1)).clamp(0.0, (path.keys - 1).toDouble());
       final key = math.min(x.floor(), path.keys - 2);
       final t = x - key;
 
@@ -301,7 +310,16 @@ class SkinningEngine {
           _blend(path.samples, a, path.samples, b, t, pivot, _now, k);
         } else if (pivot != null) {
           _blend(path.samples, a, path.samples, b, t, pivot, _scratch, 0);
-          _blend(_now, k, _scratch, 0, weight / (total + weight), pivot, _now, k);
+          _blend(
+            _now,
+            k,
+            _scratch,
+            0,
+            weight / (total + weight),
+            pivot,
+            _now,
+            k,
+          );
         } else {
           for (var c = 0; c < 12; c++) {
             final av = path.samples[a + c];
@@ -318,8 +336,10 @@ class SkinningEngine {
         final b1 = b0 + 3;
         bar
           ..x += weight * (pathBar[b0] + t * (pathBar[b1] - pathBar[b0]))
-          ..y += weight * (pathBar[b0 + 1] + t * (pathBar[b1 + 1] - pathBar[b0 + 1]))
-          ..z += weight * (pathBar[b0 + 2] + t * (pathBar[b1 + 2] - pathBar[b0 + 2]));
+          ..y += weight *
+              (pathBar[b0 + 1] + t * (pathBar[b1 + 1] - pathBar[b0 + 1]))
+          ..z += weight *
+              (pathBar[b0 + 2] + t * (pathBar[b1 + 2] - pathBar[b0 + 2]));
       }
 
       final pathParts = path.parts;
@@ -327,7 +347,8 @@ class SkinningEngine {
         final start = ends.length * key;
         for (var c = 0; c < ends.length; c++) {
           final av = pathParts[start + c];
-          ends[c] += weight * (av + t * (pathParts[start + ends.length + c] - av));
+          ends[c] +=
+              weight * (av + t * (pathParts[start + ends.length + c] - av));
         }
       }
 
@@ -336,7 +357,8 @@ class SkinningEngine {
         final start = places.length * key;
         for (var c = 0; c < places.length; c++) {
           final av = pathRigid[start + c];
-          places[c] += weight * (av + t * (pathRigid[start + places.length + c] - av));
+          places[c] +=
+              weight * (av + t * (pathRigid[start + places.length + c] - av));
         }
       }
 
@@ -345,7 +367,8 @@ class SkinningEngine {
         final size = 12 * n;
         final stepsCount = ramp.length ~/ size;
         if (stepsCount >= 2) {
-          final progress = (weight * (stepsCount - 1)).clamp(0.0, (stepsCount - 1).toDouble());
+          final progress = (weight * (stepsCount - 1))
+              .clamp(0.0, (stepsCount - 1).toDouble());
           final step = math.min(progress.floor(), stepsCount - 2);
           final frac = progress - step;
           final baseA = step * size;
@@ -430,7 +453,11 @@ class SkinningEngine {
         for (; c < end; c++) {
           final b = 4 * _bones[c];
           var w = _bind[4 * c + 3];
-          if (rx * _real[b] + ry * _real[b + 1] + rz * _real[b + 2] + rw * _real[b + 3] < 0) {
+          if (rx * _real[b] +
+                  ry * _real[b + 1] +
+                  rz * _real[b + 2] +
+                  rw * _real[b + 3] <
+              0) {
             w = -w;
           }
           rx += w * _real[b];
@@ -477,9 +504,18 @@ class SkinningEngine {
           final by = _bind[b4 + 1];
           final bz = _bind[b4 + 2];
           final w = _bind[b4 + 3];
-          x += _now[k] * bx + _now[k + 1] * by + _now[k + 2] * bz + _now[k + 3] * w;
-          y += _now[k + 4] * bx + _now[k + 5] * by + _now[k + 6] * bz + _now[k + 7] * w;
-          z += _now[k + 8] * bx + _now[k + 9] * by + _now[k + 10] * bz + _now[k + 11] * w;
+          x += _now[k] * bx +
+              _now[k + 1] * by +
+              _now[k + 2] * bz +
+              _now[k + 3] * w;
+          y += _now[k + 4] * bx +
+              _now[k + 5] * by +
+              _now[k + 6] * bz +
+              _now[k + 7] * w;
+          z += _now[k + 8] * bx +
+              _now[k + 9] * by +
+              _now[k + 10] * bz +
+              _now[k + 11] * w;
         }
       }
       final p3 = 3 * i;
@@ -534,9 +570,15 @@ class SkinningEngine {
   void _extractRotation(List<double> m, int k, Quaternion out) {
     // Row-major 3x4 -> Matrix3 (column-major storage in vector_math).
     _rotMat.setValues(
-      m[k], m[k + 4], m[k + 8],
-      m[k + 1], m[k + 5], m[k + 9],
-      m[k + 2], m[k + 6], m[k + 10],
+      m[k],
+      m[k + 4],
+      m[k + 8],
+      m[k + 1],
+      m[k + 5],
+      m[k + 9],
+      m[k + 2],
+      m[k + 6],
+      m[k + 10],
     );
     out
       ..setFromRotation(_rotMat)

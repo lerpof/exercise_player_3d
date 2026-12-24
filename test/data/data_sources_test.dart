@@ -51,7 +51,9 @@ void main() {
       final ds = MemoryExerciseDataSource(
         catalog: CatalogParser.parseJson(catalogJson),
         clips: {'barbell-bench-press-male': syntheticClip},
-        rigs: {'body-grip-male': (json: syntheticRig.json, bin: syntheticRig.bin)},
+        rigs: {
+          'body-grip-male': (json: syntheticRig.json, bin: syntheticRig.bin),
+        },
         equipment: {'bar-heavy': syntheticEq},
         skins: {ExerciseSex.male: fakeSkin},
       );
@@ -80,9 +82,15 @@ void main() {
 
       await write(['catalog.json'], utf8.encode(catalogJson));
       await write(['clips', 'barbell-bench-press-male.bin'], syntheticClip);
-      await write(['rigs', 'body-grip-male.json'], utf8.encode(syntheticRig.json));
+      await write(
+        ['rigs', 'body-grip-male.json'],
+        utf8.encode(syntheticRig.json),
+      );
       await write(['rigs', 'body-grip-male.bin'], syntheticRig.bin);
-      await write(['equipment', 'bar-heavy.json'], utf8.encode(syntheticEq.json));
+      await write(
+        ['equipment', 'bar-heavy.json'],
+        utf8.encode(syntheticEq.json),
+      );
       await write(['equipment', 'bar-heavy.bin'], syntheticEq.bin);
       await write(['skins', 'male.jpg'], fakeSkin);
     });
@@ -142,7 +150,9 @@ void main() {
       }
     });
 
-    test('lazily downloads clip then required assets and persists to disk cache', () async {
+    test(
+        'lazily downloads clip then required assets and persists to disk cache',
+        () async {
       final requestedPaths = <String>[];
       final files = <String, Uint8List>{
         '/data/catalog.json': Uint8List.fromList(utf8.encode(catalogJson)),
@@ -169,7 +179,8 @@ void main() {
         client: client,
       );
 
-      final scene = await ds1.loadScene('barbell-bench-press', ExerciseSex.male);
+      final scene =
+          await ds1.loadScene('barbell-bench-press', ExerciseSex.male);
       expect(scene.clip.frameCount, 2);
       expect(scene.rig.sha256Hash, syntheticRig.sha256Hex);
       expect(scene.equipment.keys, ['bar-heavy']);
@@ -192,10 +203,12 @@ void main() {
 
     test('evicts corrupt cached rig and re-fetches on hash mismatch', () async {
       // Pre-seed corrupt rig binary on disk
-      final corruptRig = File(p.join(cacheDir.path, 'rigs', 'body-grip-male.bin'));
+      final corruptRig =
+          File(p.join(cacheDir.path, 'rigs', 'body-grip-male.bin'));
       await corruptRig.parent.create(recursive: true);
       await corruptRig.writeAsBytes([1, 2, 3, 4]);
-      final rigJsonFile = File(p.join(cacheDir.path, 'rigs', 'body-grip-male.json'));
+      final rigJsonFile =
+          File(p.join(cacheDir.path, 'rigs', 'body-grip-male.json'));
       await rigJsonFile.writeAsString(syntheticRig.json);
 
       var rigBinFetches = 0;
