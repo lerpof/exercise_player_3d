@@ -157,7 +157,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
           colors: _bodyColors,
           indices: Uint16List.sublistView(_bodySortedIdx, start, end),
         );
-        canvas.drawVertices(verts, skinBlend, skinPaint);
+        try {
+          canvas.drawVertices(verts, skinBlend, skinPaint);
+        } finally {
+          verts.dispose();
+        }
       } else {
         final verts = ui.Vertices.raw(
           ui.VertexMode.triangles,
@@ -165,7 +169,11 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
           colors: _solidColors,
           indices: Uint16List.sublistView(_solidSortedIdx, start, end),
         );
-        canvas.drawVertices(verts, BlendMode.dst, solidPaint);
+        try {
+          canvas.drawVertices(verts, BlendMode.dst, solidPaint);
+        } finally {
+          verts.dispose();
+        }
       }
     }
 
@@ -356,7 +364,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
   }
 
   static int _depthToBucket(double avgZ, double minZ, double invZRange) {
-    if (!avgZ.isFinite) return -1;
+    if (!avgZ.isFinite || avgZ <= 0.0) return -1;
     final scaled = (avgZ - minZ) * invZRange;
     if (!scaled.isFinite) return avgZ <= minZ ? 0 : _depthBuckets - 1;
     if (scaled <= 0.0) return 0;
@@ -623,7 +631,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       final y2 = _skinScreenXY[s2 * 2 + 1];
 
       // Screen-space signed area (Y points down -> front-facing CCW in 3D is < 0).
-      if (!(((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) < 0)) {
+      if (!((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0)) {
         _bodyTriBuckets[t] = 0xFFFF;
         continue;
       }
@@ -870,7 +878,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       final x2 = _solidXY[i2 * 2];
       final y2 = _solidXY[i2 * 2 + 1];
 
-      if (!(((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) < 0)) {
+      if (!((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0)) {
         _solidTriBuckets[t] = 0xFFFF;
         continue;
       }

@@ -81,7 +81,7 @@ class SceneAssembler {
         final s = part.fixedStart!;
         final e = part.fixedEnd!;
         tr.stretchBetween([s.x, s.y, s.z, e.x, e.y, e.z], 0);
-        subdivisionScale = tr.scale;
+        subdivisionScale = tr.visible ? tr.scale : vmath.Vector3.zero();
       } else {
         _movingPartTransforms.add(tr);
         final maxLen = movingMaxLengths[movingPartIndex++];

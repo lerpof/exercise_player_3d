@@ -609,11 +609,11 @@ void main() {
     test(
         'catches synthetic body-equipment occlusion by default, surfaces viewpoint in reports, renders sheet, and skips with --no-occlusion',
         () async {
-      // Body triangle on z=0.0, tilted equipment on z=-2.0*y (avgZ=+0.133 > 0.0,
-      // upper apex at z=-0.80 behind body), default camera at +X.
-      // Geometry is valid and edge-on from +X; `front` view exposes bleed.
+      // Tilted body rig on z=-2.0*y (avgZ=-0.133 < 0.0, lower apex at z=+0.80
+      // in front of body-average depth) vs flat equipment on z=0.0, default
+      // camera at +X. Geometry is edge-on from +X; `front` view exposes bleed.
       final synRig = _buildZPlaneRig(z: 0);
-      final eqBytes = _buildTiltedZPlaneEquipment();
+      final eqBytes = _buildFlatZPlaneEquipment();
       final clipBytes = _buildZPlaneClip(
         rigHash: synRig.sha256Hex,
         stationary: 'bench',
@@ -826,7 +826,7 @@ void main() {
   return (json: jsonStr, bin: bin, sha256Hex: sha256Hex);
 }
 
-({String json, Uint8List bin}) _buildTiltedZPlaneEquipment() {
+({String json, Uint8List bin}) _buildFlatZPlaneEquipment() {
   // Flat equipment on z = 0.0 (collinear/zero-area from +X).
   final positions = Float32List.fromList([
     -0.45, -0.45, 0.0, //

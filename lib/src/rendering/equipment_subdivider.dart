@@ -76,18 +76,16 @@ class EquipmentSubdivider {
   final Map<_SubdivisionKey, ExerciseEquipment> _cache = {};
 
   /// Subdivides [mesh] under world [scale] until every triangle's longest
-  /// scaled edge is at most [maxEdgeLength] (defaults to [targetMaxEdgeLength]),
-  /// backing off cleanly if a single mesh would exceed [maxUint16Vertices].
+  /// scaled edge is at most [targetMaxEdgeLength], backing off cleanly if a
+  /// single mesh would exceed [maxUint16Vertices].
   ///
   /// Returns [mesh] unchanged when every triangle already fits or when
   /// [mesh] already meets or exceeds [maxUint16Vertices].
   ExerciseEquipment subdivide(
     ExerciseEquipment mesh, {
     Vector3? scale,
-    double? maxEdgeLength,
   }) {
-    final requestedEdge = maxEdgeLength ?? targetMaxEdgeLength;
-    assert(requestedEdge > 0, 'maxEdgeLength must be positive');
+    final requestedEdge = targetMaxEdgeLength;
 
     final sx = (scale?.x.abs() ?? 1.0) + 0.0;
     final sy = (scale?.y.abs() ?? 1.0) + 0.0;
@@ -111,10 +109,10 @@ class EquipmentSubdivider {
         vertexCap: maxUint16Vertices,
       );
       if (result != null) {
-        return _cache[requestedKey] = result;
+        return result;
       }
     }
-    return _cache[requestedKey] = mesh;
+    return mesh;
   }
 
   /// Subdivides all [items] for a scene while keeping the summed vertex count
@@ -213,7 +211,8 @@ class EquipmentSubdivider {
       final sx = item.scale.x.abs() + 0.0;
       final sy = item.scale.y.abs() + 0.0;
       final sz = item.scale.z.abs() + 0.0;
-      var itemBudget = result[idx].vertexCount + (maxTotalVertices - usedVerts);
+      final itemBudget =
+          result[idx].vertexCount + (maxTotalVertices - usedVerts);
 
       final atTarget = _subdivideWithCache(
         item.mesh,
@@ -244,7 +243,6 @@ class EquipmentSubdivider {
         if (cand != null) {
           usedVerts += cand.vertexCount - result[idx].vertexCount;
           result[idx] = cand;
-          itemBudget = cand.vertexCount + (maxTotalVertices - usedVerts);
           hi = mid;
         } else {
           lo = mid;
@@ -457,7 +455,7 @@ class EquipmentSubdivider {
 
     return ExerciseEquipment(
       header: EquipmentHeader(
-        layout: mesh.header.layout,
+        layout: const {},
         counts: List<int>.unmodifiable(
           mesh.header.counts.isEmpty ? const <int>[] : newCounts,
         ),
