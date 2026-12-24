@@ -163,6 +163,7 @@ void main() {
 
       final clearedMuscle = filter.copyWith(muscle: null);
       expect(clearedMuscle.muscle, isNull);
+      expect(clearedMuscle.primaryMuscleOnly, isFalse);
       expect(clearedMuscle.query, 'press');
       expect(clearedMuscle.category, 'f_bench');
 

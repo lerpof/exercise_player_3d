@@ -83,64 +83,57 @@ class _ExerciseBrowserState extends State<ExerciseBrowser> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Semantics(
-                label: 'Search exercises',
-                child: TextField(
-                  controller: _searchController,
-                  decoration: InputDecoration(
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                    labelText: 'Search exercises',
-                    hintText: 'Name, ID, or muscle',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: filter.query.isNotEmpty
-                        ? IconButton(
-                            tooltip: 'Clear search',
-                            icon: const Icon(Icons.clear),
-                            onPressed: () {
-                              _searchController.clear();
-                              widget.onFilterChanged(
-                                filter.copyWith(query: ''),
-                              );
-                            },
-                          )
-                        : null,
-                  ),
-                  onChanged: (value) => widget.onFilterChanged(
-                    filter.copyWith(query: value),
-                  ),
+              TextField(
+                controller: _searchController,
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                  labelText: 'Search exercises',
+                  hintText: 'Name, ID, or muscle',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: filter.query.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.clear),
+                          onPressed: () => widget.onFilterChanged(
+                            filter.copyWith(query: ''),
+                          ),
+                        )
+                      : null,
+                ),
+                onChanged: (value) => widget.onFilterChanged(
+                  filter.copyWith(query: value),
                 ),
               ),
               const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String?>(
-                        isExpanded: true,
-                        isDense: true,
-                        value: selectedMuscle,
-                        items: [
-                          const DropdownMenuItem<String?>(
-                            child: Text(
-                              'All muscles',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          for (final muscle in muscles)
-                            DropdownMenuItem<String?>(
-                              value: muscle,
+                    child: Semantics(
+                      label: 'Filter by muscle',
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String?>(
+                          isExpanded: true,
+                          isDense: true,
+                          value: selectedMuscle,
+                          items: [
+                            const DropdownMenuItem<String?>(
                               child: Text(
-                                muscle,
+                                'All muscles',
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                        ],
-                        onChanged: (value) => widget.onFilterChanged(
-                          filter.copyWith(
-                            muscle: value,
-                            primaryMuscleOnly:
-                                value != null && filter.primaryMuscleOnly,
+                            for (final muscle in muscles)
+                              DropdownMenuItem<String?>(
+                                value: muscle,
+                                child: Text(
+                                  muscle,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (value) => widget.onFilterChanged(
+                            filter.copyWith(muscle: value),
                           ),
                         ),
                       ),
@@ -148,32 +141,35 @@ class _ExerciseBrowserState extends State<ExerciseBrowser> {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String?>(
-                        isExpanded: true,
-                        isDense: true,
-                        value: selectedCategory,
-                        items: [
-                          const DropdownMenuItem<String?>(
-                            child: Text(
-                              'All categories',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          for (final category in categories)
-                            DropdownMenuItem<String?>(
-                              value: category,
+                    child: Semantics(
+                      label: 'Filter by category',
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String?>(
+                          isExpanded: true,
+                          isDense: true,
+                          value: selectedCategory,
+                          items: [
+                            const DropdownMenuItem<String?>(
                               child: Text(
-                                formatExerciseCategory(category),
+                                'All categories',
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                        ],
-                        onChanged: categories.isEmpty
-                            ? null
-                            : (value) => widget.onFilterChanged(
-                                  filter.copyWith(category: value),
+                            for (final category in categories)
+                              DropdownMenuItem<String?>(
+                                value: category,
+                                child: Text(
+                                  formatExerciseCategory(category),
+                                  overflow: TextOverflow.ellipsis,
                                 ),
+                              ),
+                          ],
+                          onChanged: categories.isEmpty
+                              ? null
+                              : (value) => widget.onFilterChanged(
+                                    filter.copyWith(category: value),
+                                  ),
+                        ),
                       ),
                     ),
                   ),
@@ -194,9 +190,12 @@ class _ExerciseBrowserState extends State<ExerciseBrowser> {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      'Showing ${filtered.length} of ${widget.catalog.length}',
-                      style: Theme.of(context).textTheme.bodySmall,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        'Showing ${filtered.length} of ${widget.catalog.length}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
                     ),
                   ),
                   if (filter.hasActiveFilters)

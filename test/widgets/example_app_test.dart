@@ -307,6 +307,18 @@ void main() {
         expect(find.text('Dumbbell Curl'), findsOneWidget);
         expect(find.text('Push Up'), findsNothing);
 
+        // Search clear icon clears the query via controller sync.
+        await tester.tap(find.byTooltip('Clear search'));
+        await tester.pump();
+        expect(find.text('Showing 3 of 3'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(find.byType(TextField)).controller?.text,
+          isEmpty,
+        );
+
+        // Re-search and select another exercise to update player.
+        await tester.enterText(find.byType(TextField), 'curl');
+        await tester.pump();
         await tester.tap(find.text('Dumbbell Curl'));
         await settleFrames(tester);
 
@@ -359,6 +371,12 @@ void main() {
         await tester.pump();
 
         expect(find.text('Showing 0 of 3'), findsOneWidget);
+
+        // Header Clear button resets active filters.
+        await tester.tap(find.text('Clear'));
+        await tester.pump();
+        expect(find.text('Showing 3 of 3'), findsOneWidget);
+        expect(find.text('Primary only'), findsNothing);
       },
     );
 
@@ -402,6 +420,16 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
+        expect(find.text('Showing 3 of 3'), findsOneWidget);
+
+        // Live text search inside bottom sheet narrows results and clears.
+        await tester.enterText(find.byType(TextField), 'bench');
+        await tester.pump();
+        expect(find.text('Showing 1 of 3'), findsOneWidget);
+        expect(find.text('Push Up'), findsNothing);
+
+        await tester.tap(find.byTooltip('Clear search'));
+        await tester.pump();
         expect(find.text('Showing 3 of 3'), findsOneWidget);
 
         // Filter inside bottom sheet by category.

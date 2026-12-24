@@ -2,6 +2,7 @@ import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:flutter/foundation.dart';
 
 const Object _sentinel = Object();
+final _singleLetterPrefixPattern = RegExp(r'^[a-zA-Z]$');
 
 /// Formats a catalog `set` key (e.g. `f_bench`) into a readable category label.
 ///
@@ -13,7 +14,7 @@ String formatExerciseCategory(String setKey) {
 
   if (normalized.length > 2 &&
       normalized[1] == '_' &&
-      RegExp(r'^[a-zA-Z]$').hasMatch(normalized[0])) {
+      _singleLetterPrefixPattern.hasMatch(normalized[0])) {
     normalized = normalized.substring(2);
   }
 
@@ -70,10 +71,13 @@ class ExerciseFilter {
     bool? primaryMuscleOnly,
     Object? category = _sentinel,
   }) {
+    final nextMuscle =
+        identical(muscle, _sentinel) ? this.muscle : muscle as String?;
     return ExerciseFilter(
       query: query ?? this.query,
-      muscle: identical(muscle, _sentinel) ? this.muscle : muscle as String?,
-      primaryMuscleOnly: primaryMuscleOnly ?? this.primaryMuscleOnly,
+      muscle: nextMuscle,
+      primaryMuscleOnly:
+          nextMuscle != null && (primaryMuscleOnly ?? this.primaryMuscleOnly),
       category:
           identical(category, _sentinel) ? this.category : category as String?,
     );

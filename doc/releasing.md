@@ -11,7 +11,7 @@ This guide covers cutting a release of `exercise_player_3d` to GitHub Releases a
    fvm dart pub publish --dry-run
    fvm dart pub publish
    ```
-2. Open the package's **Admin** tab on `pub.dev` and enable **Automated publishing from GitHub Actions** for repository `lerpof/exercise_player_3d`, bound to GitHub Environment `pub.dev` and tag pattern `v*.*.*`.
+2. Open the package's **Admin** tab on `pub.dev` and enable **Automated publishing from GitHub Actions** for repository `lerpof/exercise_player_3d`, bound to GitHub Environment `pub.dev` and tag pattern `v{{version}}`.
 3. Ensure the `pub.dev` GitHub Environment exists in repository settings (optionally configured with required maintainer approval and restricted to `v*.*.*` tags).
 
 No long-lived `PUB_CREDENTIALS` secret is used; `.github/workflows/release.yml` authenticates via GitHub OIDC (`id-token: write`).
@@ -39,4 +39,4 @@ No long-lived `PUB_CREDENTIALS` secret is used; `.github/workflows/release.yml` 
 You can also trigger `.github/workflows/release.yml` manually from the **Actions** tab (`workflow_dispatch`):
 
 - **`tag`**: Optional target tag (defaults to `v<pubspec version>`). If the tag does not exist yet on the dispatched commit, `github-release` creates and pushes it.
-- **`publish_to_pub`**: Defaults to `true`. Set to `false` to validate and publish a GitHub Release without publishing to `pub.dev` (useful before initial manual `pub.dev` registration or when cutting a GitHub-only verification release).
+- **`publish_to_pub`**: Defaults to `false` (GitHub-Release-only on branch refs). Set to `true` only when running on a `v*.*.*` tag ref; `pub.dev` OIDC and the `pub.dev` environment require running on a tag ref (either by pushing the tag or selecting the tag in `workflow_dispatch`).

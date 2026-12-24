@@ -164,6 +164,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   }
 
   void _selectExercise(Exercise value) {
+    if (value.id == _selectedExercise?.id) return;
     _controller
       ..setMistake(null)
       ..selectMuscle(0);
@@ -176,19 +177,24 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
       isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetContext) {
-        return FractionallySizedBox(
-          heightFactor: 0.85,
-          child: ValueListenableBuilder<ExerciseFilter>(
-            valueListenable: _filterNotifier,
-            builder: (context, filter, _) => ExerciseBrowser(
-              catalog: _catalog,
-              filter: filter,
-              onFilterChanged: (next) => _filterNotifier.value = next,
-              selectedExercise: _selectedExercise,
-              onSelectExercise: (value) {
-                _selectExercise(value);
-                Navigator.of(sheetContext).pop();
-              },
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+          ),
+          child: FractionallySizedBox(
+            heightFactor: 0.85,
+            child: ValueListenableBuilder<ExerciseFilter>(
+              valueListenable: _filterNotifier,
+              builder: (context, filter, _) => ExerciseBrowser(
+                catalog: _catalog,
+                filter: filter,
+                onFilterChanged: (next) => _filterNotifier.value = next,
+                selectedExercise: _selectedExercise,
+                onSelectExercise: (value) {
+                  _selectExercise(value);
+                  Navigator.of(sheetContext).pop();
+                },
+              ),
             ),
           ),
         );
@@ -424,45 +430,56 @@ class _CompactExerciseSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return OutlinedButton(
-      key: const Key('exercise_selector_bar'),
-      onPressed: onTap,
-      style: OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.search, size: 18),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              exercise.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+    final filterSuffix = activeFilterCount > 0
+        ? ', $activeFilterCount ${activeFilterCount == 1 ? 'filter' : 'filters'} active'
+        : '';
+    return Semantics(
+      button: true,
+      label: '${exercise.name}. Browse or change exercise$filterSuffix',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: OutlinedButton(
+        key: const Key('exercise_selector_bar'),
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
           ),
-          if (activeFilterCount > 0) ...[
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.search, size: 18),
             const SizedBox(width: 8),
-            Container(
-              key: const Key('active_filter_badge'),
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(
-                color: colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(999),
-              ),
+            Expanded(
               child: Text(
-                '$activeFilterCount',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onPrimaryContainer,
-                      fontWeight: FontWeight.w600,
-                    ),
+                exercise.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (activeFilterCount > 0) ...[
+              const SizedBox(width: 8),
+              Container(
+                key: const Key('active_filter_badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '$activeFilterCount',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colorScheme.onPrimaryContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 4),
+            const Icon(Icons.arrow_drop_down),
           ],
-          const SizedBox(width: 4),
-          const Icon(Icons.arrow_drop_down),
-        ],
+        ),
       ),
     );
   }

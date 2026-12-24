@@ -14,10 +14,14 @@ on:
         description: 'Publish package to pub.dev via OIDC'
         required: false
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   validate:
@@ -25,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    timeout-minutes: 15
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -37,6 +42,7 @@ jobs:
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH_TO_PUB: ${{ inputs.publish_to_pub }}
         run: |
           python3 - <<'PY'
           import os
@@ -52,12 +58,27 @@ jobs:
           pubspec_version = m_pub.group(1).strip()
 
           event_name = os.environ["GITHUB_EVENT_NAME"]
+          publish_to_pub = os.environ.get("INPUT_PUBLISH_TO_PUB", "").lower() == "true"
+          github_ref = os.environ.get("GITHUB_REF", "")
+          if (
+              event_name == "workflow_dispatch"
+              and publish_to_pub
+              and not github_ref.startswith("refs/tags/")
+          ):
+              sys.exit(
+                  f"Error: publish_to_pub requires running on a v*.*.* tag ref (got '{github_ref}'). "
+                  "pub.dev OIDC and the 'pub.dev' environment require a tag ref — push the tag or select the tag in workflow_dispatch."
+              )
+
           if event_name == "push":
               tag = os.environ["GITHUB_REF_NAME"].strip()
           else:
               tag = os.environ.get("INPUT_TAG", "").strip() or f"v{pubspec_version}"
 
-          m_tag = re.fullmatch(r"v(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)", tag)
+          m_tag = re.fullmatch(
+              r"v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)",
+              tag,
+          )
           if not m_tag:
               sys.exit(f"Error: tag '{tag}' must follow vX.Y.Z format")
 
@@ -130,6 +151,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -139,11 +161,22 @@ jobs:
         env:
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+          rc=0
+          remote_out="$(git ls-remote --exit-code --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>&1)" || rc=$?
+          if [ "$rc" -eq 2 ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -a "$TAG" "$GITHUB_SHA" -m "Release $TAG"
             git push origin "refs/tags/$TAG"
+          elif [ "$rc" -eq 0 ]; then
+            remote_sha="$(printf '%s\n' "$remote_out" | awk -v ref="refs/tags/$TAG" '$2 == ref "^{}" { peeled = $1 } $2 == ref { direct = $1 } END { print (peeled != "" ? peeled : direct) }')"
+            if [ "$remote_sha" != "$GITHUB_SHA" ]; then
+              echo "Error: tag '$TAG' already exists at $remote_sha, expected $GITHUB_SHA" >&2
+              exit 1
+            fi
+          else
+            echo "Error: git ls-remote failed for tag '$TAG' (exit $rc): $remote_out" >&2
+            exit "$rc"
           fi
 
       - name: Create or update GitHub Release
@@ -152,22 +185,21 @@ jobs:
           TAG: ${{ needs.validate.outputs.tag }}
           RELEASE_NOTES: ${{ needs.validate.outputs.notes }}
         run: |
+          notes_file=""
+          trap '[ -z "$notes_file" ] || rm -f "$notes_file"' EXIT
+          if [ -n "$RELEASE_NOTES" ]; then
+            notes_file="$(mktemp)"
+            printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if [ -n "$RELEASE_NOTES" ]; then
-              notes_file="$(mktemp)"
-              printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
+            if [ -n "$notes_file" ]; then
               gh release edit "$TAG" --title "$TAG" --notes-file "$notes_file"
-              rm -f "$notes_file"
             fi
+          elif [ -n "$notes_file" ]; then
+            gh release create "$TAG" --title "$TAG" --notes-file "$notes_file"
           else
-            if [ -n "$RELEASE_NOTES" ]; then
-              notes_file="$(mktemp)"
-              printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-              gh release create "$TAG" --title "$TAG" --notes-file "$notes_file"
-              rm -f "$notes_file"
-            else
-              gh release create "$TAG" --title "$TAG" --generate-notes
-            fi
+            gh release create "$TAG" --title "$TAG" --generate-notes
           fi
 
   publish:
@@ -179,6 +211,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    timeout-minutes: 15
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
