@@ -77,7 +77,7 @@ void main() {
       final clip = Ttf1Parser.parseClip(bytes);
       expect(clip.frameCount, 2);
       expect(clip.depth, orderedEquals([0.0, 1.0]));
-      expect(clip.faces, orderedEquals([0, 1, 2]));
+      expect(clip.faces, orderedEquals([0]));
       expect(clip.regionVertices('elbows'), orderedEquals([1, 2]));
       final good = clip.float32Section('good');
       expect(good.length, 2 * 2 * 12);

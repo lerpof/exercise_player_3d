@@ -143,7 +143,7 @@ Uint8List buildSyntheticClip({
       good[base + 7] = pose * 0.5; // ty
     }
   }
-  final faces = Uint16List.fromList([0, 1, 2]);
+  final faces = Uint16List.fromList([0]);
   final elbowsL = Uint16List.fromList([1]);
   final elbowsR = Uint16List.fromList([2]);
 
