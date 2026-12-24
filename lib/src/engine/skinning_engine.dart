@@ -202,6 +202,10 @@ class SkinningEngine {
   /// Seamless skin vertex positions (`3 * skinVertexCount`, in metres).
   late final Float32List points;
 
+  /// Unmodifiable view of rest-pose seamless skin vertex positions
+  /// (`3 * skinVertexCount`, in metres).
+  late final Float32List restPoints = _rest.asUnmodifiableView();
+
   /// Seamless skin unit vertex normals (`3 * skinVertexCount`).
   late final Float32List normals;
 

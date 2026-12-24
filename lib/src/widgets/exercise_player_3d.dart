@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:exercise_player_3d/src/data/exercise_data_source.dart';
-import 'package:exercise_player_3d/src/engine/equipment_solver.dart';
 import 'package:exercise_player_3d/src/engine/paint_solver.dart';
 import 'package:exercise_player_3d/src/engine/playback_engine.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
@@ -13,11 +12,11 @@ import 'package:exercise_player_3d/src/rendering/canvas_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_theme.dart';
 import 'package:exercise_player_3d/src/rendering/hit_tester.dart';
+import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
 import 'package:exercise_player_3d/src/widgets/exercise_player_controller.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
-import 'package:vector_math/vector_math_64.dart' as vmath;
 
 /// Interactive pure-Flutter 3D animated exercise player widget.
 ///
@@ -131,16 +130,9 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
 
   ExerciseSceneAssets? _assets;
   SkinningEngine? _skin;
+  SceneAssembler? _sceneAssembler;
   ui.Image? _skinImage;
   VertexRing? _vertexRing;
-
-  // Equipment instances & transforms rebuilt on scene load and updated per pose.
-  final List<RenderEquipmentInstance> _equipmentInstances = [];
-  RenderEquipmentInstance? _barPropInstance;
-  final List<(int jointIndex, EquipmentTransform transform)> _propJointInstances =
-      [];
-  final List<EquipmentTransform> _rigidTransforms = [];
-  final List<EquipmentTransform> _movingPartTransforms = [];
 
   Float32List _paintWeights = Float32List(0);
   bool _paintDirty = true;
@@ -301,8 +293,7 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
       final skin = SkinningEngine(clip: assets.clip, rig: assets.rig);
       _skin = skin;
       _vertexRing = null;
-
-      _buildEquipmentInstances(assets, skin);
+      _sceneAssembler = SceneAssembler(assets: assets, skin: skin);
 
       _playback
         ..playing = _effectivePlaying
@@ -340,121 +331,6 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
         _error = error;
       });
       widget.onError?.call(error, stackTrace);
-    }
-  }
-
-  void _buildEquipmentInstances(
-    ExerciseSceneAssets assets,
-    SkinningEngine skin,
-  ) {
-    _equipmentInstances.clear();
-    _barPropInstance = null;
-    _propJointInstances.clear();
-    _rigidTransforms.clear();
-    _movingPartTransforms.clear();
-
-    final h = assets.clip.header;
-    final eqMap = assets.equipment;
-
-    // 1. Stationary equipment at origin
-    if (h.stationary != null && eqMap.containsKey(h.stationary)) {
-      _equipmentInstances.add(
-        RenderEquipmentInstance(
-          mesh: eqMap[h.stationary]!,
-          transform: EquipmentTransform(),
-        ),
-      );
-    }
-
-    // 2. Positioned stationary pieces
-    for (final piece in h.pieces) {
-      final mesh = eqMap[piece.name];
-      if (mesh == null) continue;
-      _equipmentInstances.add(
-        RenderEquipmentInstance(
-          mesh: mesh,
-          transform: EquipmentTransform(
-            position: vmath.Vector3.copy(piece.position),
-            rotation: vmath.Quaternion.copy(piece.rotation)..normalize(),
-          ),
-        ),
-      );
-    }
-
-    // 3. Moving prop (either held by propJoints or following <path>Bar)
-    if (h.prop != null && eqMap.containsKey(h.prop)) {
-      final propMesh = eqMap[h.prop]!;
-      if (skin.propJoints.isNotEmpty) {
-        for (final jointIdx in skin.propJoints) {
-          final tr = EquipmentTransform();
-          _propJointInstances.add((jointIdx, tr));
-          _equipmentInstances.add(
-            RenderEquipmentInstance(mesh: propMesh, transform: tr),
-          );
-        }
-      } else {
-        final inst = RenderEquipmentInstance(
-          mesh: propMesh,
-          transform: EquipmentTransform(),
-        );
-        _barPropInstance = inst;
-        _equipmentInstances.add(inst);
-      }
-    }
-
-    // 4. Moving rigid machine parts
-    for (final rigidName in h.rigid) {
-      final mesh = eqMap[rigidName];
-      final tr = EquipmentTransform();
-      _rigidTransforms.add(tr);
-      if (mesh != null) {
-        _equipmentInstances.add(
-          RenderEquipmentInstance(mesh: mesh, transform: tr),
-        );
-      }
-    }
-
-    // 5. Procedural primitive parts (fixed or moving)
-    for (final part in h.parts) {
-      final mesh = PrimitiveMeshFactory.build(part.shape, part.color);
-      final tr = EquipmentTransform(
-        scale: vmath.Vector3(part.width, 1, part.depth),
-      );
-      if (!part.isMoving) {
-        final s = part.fixedStart!;
-        final e = part.fixedEnd!;
-        tr.stretchBetween([s.x, s.y, s.z, e.x, e.y, e.z], 0);
-      } else {
-        _movingPartTransforms.add(tr);
-      }
-      _equipmentInstances.add(
-        RenderEquipmentInstance(mesh: mesh, transform: tr),
-      );
-    }
-  }
-
-  void _updateEquipmentTransforms(SkinningEngine skin) {
-    final barInst = _barPropInstance;
-    if (barInst != null) {
-      barInst.transform.position.setFrom(skin.bar);
-    }
-
-    for (final (jointIdx, tr) in _propJointInstances) {
-      skin.hold(jointIdx, tr.position, tr.rotation);
-    }
-
-    for (var i = 0; i < _rigidTransforms.length; i++) {
-      final off = i * 7;
-      if (off + 6 < skin.places.length) {
-        _rigidTransforms[i].setFromPose7(skin.places, off);
-      }
-    }
-
-    for (var i = 0; i < _movingPartTransforms.length; i++) {
-      final off = i * 6;
-      if (off + 5 < skin.ends.length) {
-        _movingPartTransforms[i].stretchBetween(skin.ends, off);
-      }
     }
   }
 
@@ -502,7 +378,7 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
     if (skin == null) return;
 
     skin.pose(_playback.frame, weights: _playback.weights);
-    _updateEquipmentTransforms(skin);
+    _sceneAssembler?.updateTransforms(skin);
     if (_paintDirty) {
       _recomputePaint();
     }
@@ -613,7 +489,7 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
           );
     }
 
-    if (_loading || _skin == null || _assets == null) {
+    if (_loading || _skin == null || _assets == null || _sceneAssembler == null) {
       return widget.loadingBuilder?.call(context) ??
           ColoredBox(color: widget.theme.middle);
     }
@@ -640,7 +516,7 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
                   renderer: _renderer,
                   skin: _skin!,
                   playback: _playback,
-                  equipment: _equipmentInstances,
+                  equipment: _sceneAssembler!.instances,
                   paintWeights: () => _paintWeights,
                   isMistakeHighlight: () => _isMistakeHighlight,
                   theme: widget.theme,
