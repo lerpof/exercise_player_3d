@@ -40,6 +40,33 @@ void main() {
       expect(engine.points[7], closeTo(1.5, 1e-5));
     });
 
+    test('restPoints exposes exact rest coordinates as unmodifiable view', () {
+      final synRig = buildSyntheticRig();
+      final clipBytes = buildSyntheticClip(rigHash: synRig.sha256Hex);
+      final clip = Ttf1Parser.parseClip(clipBytes);
+      final rig = RigParser.parse(
+        headerJson: synRig.json,
+        binary: synRig.bin,
+        expectedSha256: synRig.sha256Hex,
+      );
+
+      final engine = SkinningEngine(clip: clip, rig: rig);
+      expect(engine.restPoints, isA<Float32List>());
+      expect(engine.restPoints.length, 9);
+      // v0=(0,0,0), v1=(1,0,0), v2=(0,1,0)
+      expect(
+        engine.restPoints,
+        orderedEquals(<double>[0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      );
+
+      // Posing frame 1 modifies points, not restPoints.
+      engine.pose(1);
+      expect(engine.points[1], closeTo(0.5, 1e-5));
+      expect(engine.restPoints[1], closeTo(0, 1e-5));
+
+      expect(() => engine.restPoints[0] = 42, throwsUnsupportedError);
+    });
+
     test('dual-quaternion skinning preserves distance for 2-bone arm vertex', () {
       // Rig with upperL + fore0L, one 2-bone vertex at (1, 0, 0) rotated 90 deg around Z
       final weld = Uint16List.fromList([0, 1, 2]);

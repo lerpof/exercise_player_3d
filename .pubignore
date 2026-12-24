@@ -1,0 +1,19 @@
+# Dev evaluation tooling and local outputs
+/tool/
+/data/
+/build/
+/example/assets/data/
+
+# Dart / Flutter / IDE / FVM / macOS
+.dart_tool/
+.packages
+coverage/
+doc/api/
+pubspec.lock
+.fvm/
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.DS_Store
