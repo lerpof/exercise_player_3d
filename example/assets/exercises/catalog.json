@@ -1,0 +1,116 @@
+[
+  {
+    "id": "dumbbell-curl",
+    "name": "Dumbbell Curl",
+    "muscles": [
+      {
+        "name": "Biceps",
+        "share": 1.0
+      },
+      {
+        "name": "Forearms",
+        "share": 0.5
+      }
+    ],
+    "mistakes": [
+      {
+        "id": "swing",
+        "label": "Body swings to help",
+        "region": "back"
+      },
+      {
+        "id": "drift",
+        "label": "Elbows drift forward",
+        "region": "elbows"
+      },
+      {
+        "id": "wrists",
+        "label": "Wrists bend back",
+        "region": "wrists"
+      }
+    ],
+    "frames": 102,
+    "fps": 30,
+    "set": "c_pull"
+  },
+  {
+    "id": "barbell-bench-press",
+    "name": "Barbell Bench Press",
+    "muscles": [
+      {
+        "name": "Chest",
+        "share": 1.0
+      },
+      {
+        "name": "Front Delts",
+        "share": 0.6
+      },
+      {
+        "name": "Triceps",
+        "share": 0.6
+      }
+    ],
+    "mistakes": [
+      {
+        "id": "flare",
+        "label": "Elbows flare out",
+        "region": "elbows"
+      },
+      {
+        "id": "half",
+        "label": "Only half of the way down",
+        "region": "chest"
+      },
+      {
+        "id": "hips",
+        "label": "Hips come off the bench",
+        "region": "hips"
+      }
+    ],
+    "frames": 108,
+    "fps": 30,
+    "set": "f_bench"
+  },
+  {
+    "id": "push-up",
+    "name": "Push Up",
+    "muscles": [
+      {
+        "name": "Chest",
+        "share": 1.0
+      },
+      {
+        "name": "Triceps",
+        "share": 0.8
+      },
+      {
+        "name": "Front Delts",
+        "share": 0.7
+      },
+      {
+        "name": "Core",
+        "share": 0.4
+      }
+    ],
+    "mistakes": [
+      {
+        "id": "sag",
+        "label": "Hips sag",
+        "region": "hips"
+      },
+      {
+        "id": "pike",
+        "label": "Hips are too high",
+        "region": "hips"
+      },
+      {
+        "id": "half",
+        "label": "Only half of the way down",
+        "region": "elbows"
+      }
+    ],
+    "frames": 90,
+    "fps": 30,
+    "set": "g_push"
+  }
+]
