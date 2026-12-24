@@ -91,7 +91,9 @@ abstract final class RigParser {
       throw const Ttf1FormatException('Rig uv length must be 2 * weld length');
     }
     if (bind.length != bones.length * 4) {
-      throw const Ttf1FormatException('Rig bind length must be 4 * bones length');
+      throw const Ttf1FormatException(
+        'Rig bind length must be 4 * bones length',
+      );
     }
 
     return ExerciseRig(

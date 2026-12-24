@@ -20,7 +20,9 @@ abstract final class CatalogParser {
     return List<Exercise>.unmodifiable(
       decoded.map((item) {
         if (item is! Map<String, Object?>) {
-          throw const Ttf1FormatException('Catalog entry must be a JSON object');
+          throw const Ttf1FormatException(
+            'Catalog entry must be a JSON object',
+          );
         }
         return Exercise.fromJson(item);
       }),

@@ -68,7 +68,9 @@ class FileExerciseDataSource extends ExerciseDataSource {
     final jsonFile = _file(['rigs', '$rigName.json']);
     final binFile = _file(['rigs', '$rigName.bin']);
     if (!jsonFile.existsSync() || !binFile.existsSync()) {
-      throw ExerciseDataException('Rig "$rigName" files missing under ${rootDirectory.path}');
+      throw ExerciseDataException(
+        'Rig "$rigName" files missing under ${rootDirectory.path}',
+      );
     }
 
     final jsonStr = await jsonFile.readAsString();

@@ -56,7 +56,8 @@ Uint8List buildSyntheticTtf1({
       builder.add(Uint8List(align - rem));
     }
     final offset = builder.length;
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     builder.add(bytes);
     layout[name] = [offset, bytes.length];
   }
@@ -83,14 +84,26 @@ Uint8List buildSyntheticTtf1({
 /// Builds a minimal valid equipment `.json` string and `.bin` bytes.
 ({String json, Uint8List bin}) buildSyntheticEquipment() {
   final positions = Float32List.fromList([
-    -0.5, 0, 0,
-    0.5, 0, 0,
-    0, 0.5, 0,
+    -0.5,
+    0,
+    0,
+    0.5,
+    0,
+    0,
+    0,
+    0.5,
+    0,
   ]);
   final normals = Float32List.fromList([
-    0, 0, 1,
-    0, 0, 1,
-    0, 0, 1,
+    0,
+    0,
+    1,
+    0,
+    0,
+    1,
+    0,
+    0,
+    1,
   ]);
   final indices = Uint16List.fromList([0, 1, 2]);
 
@@ -101,7 +114,8 @@ Uint8List buildSyntheticTtf1({
     final rem = builder.length % align;
     if (rem != 0) builder.add(Uint8List(align - rem));
     final offset = builder.length;
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     builder.add(bytes);
     layout[name] = [offset, bytes.length];
   }
@@ -154,7 +168,8 @@ Uint8List buildSyntheticClip({
     final rem = builder.length % align;
     if (rem != 0) builder.add(Uint8List(align - rem));
     final offset = builder.length;
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     builder.add(bytes);
     layout[name] = [offset, bytes.length];
   }
