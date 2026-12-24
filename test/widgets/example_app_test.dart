@@ -48,18 +48,24 @@ void main() {
     prop: 'bar-heavy',
   );
 
-  Exercise makeExercise(String id, String name) {
+  Exercise makeExercise(
+    String id,
+    String name, {
+    List<Map<String, Object?>> muscles = const [
+      {'name': 'Chest', 'share': 1.0},
+    ],
+    String? set,
+  }) {
     return Exercise.fromJson({
       'id': id,
       'name': name,
-      'muscles': const [
-        {'name': 'Chest', 'share': 1.0},
-      ],
+      'muscles': muscles,
       'mistakes': const [
         {'id': 'flare', 'region': 'elbows', 'label': 'Flaring elbows'},
       ],
       'frames': 2,
       'fps': 30,
+      if (set != null) 'set': set,
     });
   }
 
@@ -239,6 +245,206 @@ void main() {
           find.textContaining('exercise_player_3d:dataset fetch'),
           findsNothing,
         );
+      },
+    );
+  });
+
+  group('ExercisePlayerExampleApp responsive search & filter', () {
+    List<Exercise> buildSampleCatalog() => [
+          makeExercise(
+            'barbell-bench-press',
+            'Barbell Bench Press',
+            muscles: const [
+              {'name': 'Chest', 'share': 1.0},
+              {'name': 'Triceps', 'share': 0.6},
+            ],
+            set: 'f_bench',
+          ),
+          makeExercise(
+            'dumbbell-curl',
+            'Dumbbell Curl',
+            muscles: const [
+              {'name': 'Biceps', 'share': 1.0},
+              {'name': 'Forearms', 'share': 0.5},
+            ],
+            set: 'c_pull',
+          ),
+          makeExercise(
+            'push-up',
+            'Push Up',
+            muscles: const [
+              {'name': 'Chest', 'share': 1.0},
+              {'name': 'Core', 'share': 0.4},
+            ],
+            set: 'g_push',
+          ),
+        ];
+
+    testWidgets(
+      'wide viewport shows side panel, filters catalog, keeps player on 0 matches, and clears filters',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final catalog = buildSampleCatalog();
+
+        await tester.pumpWidget(
+          ExercisePlayerExampleApp(
+            dataSourceFactory: (_) => createSpySource(catalog),
+          ),
+        );
+        await settleFrames(tester);
+
+        expect(find.text('Showing 3 of 3'), findsOneWidget);
+        expect(find.byType(TextField), findsOneWidget);
+
+        // Search narrows list and selecting another exercise updates player.
+        await tester.enterText(find.byType(TextField), 'curl');
+        await tester.pump();
+
+        expect(find.text('Showing 1 of 3'), findsOneWidget);
+        expect(find.text('Dumbbell Curl'), findsOneWidget);
+        expect(find.text('Push Up'), findsNothing);
+
+        await tester.tap(find.text('Dumbbell Curl'));
+        await settleFrames(tester);
+
+        expect(
+          tester
+              .widget<ExercisePlayer3D>(find.byType(ExercisePlayer3D))
+              .exercise
+              ?.id,
+          'dumbbell-curl',
+        );
+
+        // Enter unmatched query: player keeps playing selected exercise.
+        await tester.enterText(find.byType(TextField), 'nonexistent');
+        await tester.pump();
+
+        expect(find.text('Showing 0 of 3'), findsOneWidget);
+        expect(find.text('No exercises match your filters'), findsOneWidget);
+        expect(
+          tester
+              .widget<ExercisePlayer3D>(find.byType(ExercisePlayer3D))
+              .exercise
+              ?.id,
+          'dumbbell-curl',
+        );
+
+        // Clear filters restores full list.
+        await tester.tap(find.text('Clear filters'));
+        await tester.pump();
+
+        expect(find.text('Showing 3 of 3'), findsOneWidget);
+        expect(find.text('Push Up'), findsOneWidget);
+
+        // Filter by muscle + primary only.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(DropdownButton<String?>),
+            matching: find.text('All muscles'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('Core').last);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Showing 1 of 3'), findsOneWidget);
+        expect(find.text('Primary only'), findsOneWidget);
+
+        await tester.tap(find.text('Primary only'));
+        await tester.pump();
+
+        expect(find.text('Showing 0 of 3'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'narrow viewport opens modal bottom sheet, updates filter badge, and resets filters on mode switch',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final remoteCatalog = buildSampleCatalog();
+        final localCatalog = [
+          makeExercise(
+            'barbell-bench-press',
+            'Barbell Bench Press',
+            set: 'f_bench',
+          ),
+          makeExercise(
+            'push-up',
+            'Push Up',
+            set: 'g_push',
+          ),
+        ];
+
+        await tester.pumpWidget(
+          ExercisePlayerExampleApp(
+            dataSourceFactory: (mode) => createSpySource(
+              mode == ExampleDataMode.remote ? remoteCatalog : localCatalog,
+            ),
+          ),
+        );
+        await settleFrames(tester);
+
+        // Side panel is hidden; compact bar shows active exercise without badge.
+        expect(find.byType(TextField), findsNothing);
+        expect(find.text('Barbell Bench Press'), findsOneWidget);
+        expect(find.byKey(const Key('active_filter_badge')), findsNothing);
+
+        // Tap compact selector to open bottom sheet.
+        await tester.tap(find.byKey(const Key('exercise_selector_bar')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Showing 3 of 3'), findsOneWidget);
+
+        // Filter inside bottom sheet by category.
+        await tester.tap(find.text('All categories'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('Pull').last);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Showing 1 of 3'), findsOneWidget);
+
+        // Select matching exercise; sheet closes and badge shows 1 active filter.
+        await tester.tap(find.text('Dumbbell Curl'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          tester
+              .widget<ExercisePlayer3D>(find.byType(ExercisePlayer3D))
+              .exercise
+              ?.id,
+          'dumbbell-curl',
+        );
+        expect(find.byKey(const Key('active_filter_badge')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('active_filter_badge')),
+            matching: find.text('1'),
+          ),
+          findsOneWidget,
+        );
+
+        // Switching to Local mode resets filters and removes badge.
+        await tester.tap(find.text('Local'));
+        await settleFrames(tester);
+
+        expect(find.byKey(const Key('active_filter_badge')), findsNothing);
+        await tester.tap(find.byKey(const Key('exercise_selector_bar')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Showing 2 of 2'), findsOneWidget);
       },
     );
   });

@@ -6,10 +6,16 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-// Conditional relative import keeps example importable from both example/ and root test/.
+// Conditional and relative imports keep example importable from both example/ and root test/.
 // ignore: always_use_package_imports
 import 'src/data_source_stub.dart'
     if (dart.library.io) 'src/data_source_io.dart' as platform_data;
+// Relative import keeps example importable from both example/ and root test/.
+// ignore: always_use_package_imports
+import 'src/exercise_browser.dart';
+// Relative import keeps example importable from both example/ and root test/.
+// ignore: always_use_package_imports
+import 'src/exercise_filter.dart';
 
 /// Default remote CDN base URL serving the MIT-licensed TTF1 exercise dataset.
 ///
@@ -109,6 +115,8 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   late ExampleDataMode _mode;
   late ExerciseDataSource _dataSource;
   late final ExercisePlayerController _controller;
+  final ValueNotifier<ExerciseFilter> _filterNotifier =
+      ValueNotifier<ExerciseFilter>(const ExerciseFilter());
 
   int _catalogLoadGeneration = 0;
   List<Exercise> _catalog = const [];
@@ -129,6 +137,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
 
   @override
   void dispose() {
+    _filterNotifier.dispose();
     _controller.dispose();
     _dataSource.dispose();
     super.dispose();
@@ -141,6 +150,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     _controller
       ..setMistake(null)
       ..selectMuscle(0);
+    _filterNotifier.value = const ExerciseFilter();
     setState(() {
       _mode = nextMode;
       _dataSource = nextSource;
@@ -151,6 +161,66 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     });
     previousSource.dispose();
     unawaited(_loadCatalog());
+  }
+
+  void _selectExercise(Exercise value) {
+    _controller
+      ..setMistake(null)
+      ..selectMuscle(0);
+    setState(() => _selectedExercise = value);
+  }
+
+  Future<void> _openExerciseSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) {
+        return FractionallySizedBox(
+          heightFactor: 0.85,
+          child: ValueListenableBuilder<ExerciseFilter>(
+            valueListenable: _filterNotifier,
+            builder: (context, filter, _) => ExerciseBrowser(
+              catalog: _catalog,
+              filter: filter,
+              onFilterChanged: (next) => _filterNotifier.value = next,
+              selectedExercise: _selectedExercise,
+              onSelectExercise: (value) {
+                _selectExercise(value);
+                Navigator.of(sheetContext).pop();
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPlayerPane(Exercise exercise) {
+    return Column(
+      children: [
+        Expanded(
+          child: ExercisePlayer3D(
+            dataSource: _dataSource,
+            exercise: exercise,
+            sex: _sex,
+            controller: _controller,
+            theme: _theme,
+            onMuscle: (idx) {
+              final next = idx == _controller.selectedMuscle ? 0 : idx;
+              _controller.selectMuscle(next);
+            },
+          ),
+        ),
+        ListenableBuilder(
+          listenable: _controller,
+          builder: (context, _) => _ControlsPanel(
+            exercise: exercise,
+            controller: _controller,
+          ),
+        ),
+      ],
+    );
   }
 
   void _retryCatalogLoad() {
@@ -286,60 +356,112 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
                         error: _catalogError,
                         onRetry: _retryCatalogLoad,
                       )
-                    : Column(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 4,
-                            ),
-                            child: DropdownButton<Exercise>(
-                              isExpanded: true,
-                              value: exercise,
-                              items: _catalog
-                                  .map(
-                                    (e) => DropdownMenuItem(
-                                      value: e,
-                                      child: Text(
-                                        e.name,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
+                    : LayoutBuilder(
+                        builder: (context, constraints) {
+                          if (constraints.maxWidth >= 840) {
+                            return Row(
+                              children: [
+                                SizedBox(
+                                  width: 320,
+                                  child: ValueListenableBuilder<ExerciseFilter>(
+                                    valueListenable: _filterNotifier,
+                                    builder: (context, filter, _) =>
+                                        ExerciseBrowser(
+                                      catalog: _catalog,
+                                      filter: filter,
+                                      onFilterChanged: (next) =>
+                                          _filterNotifier.value = next,
+                                      selectedExercise: exercise,
+                                      onSelectExercise: _selectExercise,
                                     ),
-                                  )
-                                  .toList(),
-                              onChanged: (value) {
-                                if (value == null) return;
-                                _controller
-                                  ..setMistake(null)
-                                  ..selectMuscle(0);
-                                setState(() => _selectedExercise = value);
-                              },
-                            ),
-                          ),
-                          Expanded(
-                            child: ExercisePlayer3D(
-                              dataSource: _dataSource,
-                              exercise: exercise,
-                              sex: _sex,
-                              controller: _controller,
-                              theme: _theme,
-                              onMuscle: (idx) {
-                                final next =
-                                    idx == _controller.selectedMuscle ? 0 : idx;
-                                _controller.selectMuscle(next);
-                              },
-                            ),
-                          ),
-                          ListenableBuilder(
-                            listenable: _controller,
-                            builder: (context, _) => _ControlsPanel(
-                              exercise: exercise,
-                              controller: _controller,
-                            ),
-                          ),
-                        ],
+                                  ),
+                                ),
+                                const VerticalDivider(width: 1),
+                                Expanded(child: _buildPlayerPane(exercise)),
+                              ],
+                            );
+                          }
+                          return Column(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 4,
+                                ),
+                                child: ValueListenableBuilder<ExerciseFilter>(
+                                  valueListenable: _filterNotifier,
+                                  builder: (context, filter, _) =>
+                                      _CompactExerciseSelector(
+                                    exercise: exercise,
+                                    activeFilterCount: filter.activeFilterCount,
+                                    onTap: () => _openExerciseSheet(context),
+                                  ),
+                                ),
+                              ),
+                              Expanded(child: _buildPlayerPane(exercise)),
+                            ],
+                          );
+                        },
                       ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactExerciseSelector extends StatelessWidget {
+  const _CompactExerciseSelector({
+    required this.exercise,
+    required this.activeFilterCount,
+    required this.onTap,
+  });
+
+  final Exercise exercise;
+  final int activeFilterCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return OutlinedButton(
+      key: const Key('exercise_selector_bar'),
+      onPressed: onTap,
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.search, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              exercise.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (activeFilterCount > 0) ...[
+            const SizedBox(width: 8),
+            Container(
+              key: const Key('active_filter_badge'),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '$activeFilterCount',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colorScheme.onPrimaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 4),
+          const Icon(Icons.arrow_drop_down),
         ],
       ),
     );
