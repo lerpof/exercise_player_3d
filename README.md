@@ -26,7 +26,7 @@ Works across **iOS, Android, macOS, Windows, Linux, and Web**.
   - Stationary and moving equipment (`prop`, `propJoints`, `stationary`, `pieces`, `rigid`, procedural `parts`), floor shadows, and optional water plane.
   - Playback clock, smooth form cross-blending between good form and coaching mistakes, orbit/zoom camera, auto-orbit that yields on user drag, and mistake guide camera focus.
 - **Pure Flutter renderer & widget API:**
-  - `Canvas.drawVertices` + `ImageShader` grayscale skin modulation + 3-lamp studio lighting + O(N) interleaved depth sorting behind an internal `ExerciseRenderer` interface.
+  - `Canvas.drawVertices` + `ImageShader` grayscale skin modulation + 3-lamp studio lighting + O(N) band-interleaved depth sorting with per-run vertex compaction behind an internal `ExerciseRenderer` interface.
   - Muscle-group highlighting/isolation, geodesic mistake-region highlights, and ray-triangle tap-to-pick muscle hit testing.
   - `ExercisePlayer3D` widget & `ExercisePlayerController`, respecting `MediaQuery.disableAnimations`.
 
@@ -105,7 +105,7 @@ See [**doc/dataset.md**](doc/dataset.md) for the full guide covering dataset lay
 
 - Body rigs contain ~22k seamless skin vertices (~41k UV-split drawn vertices, ~44k triangles), plus equipment meshes and procedural primitive parts.
 - At clip load time, `SceneAssembler` runs adaptive longest-edge equipment subdivision (`EquipmentSubdivider`, targeting a `0.08 m` maximum triangle edge length while preserving material groups and backing off cleanly within the `60,000` scene solid vertex budget) so long bars, benches, racks, and cables depth-sort accurately without per-frame subdivision overhead.
-- Each frame, lighting and projection run on the ~22k seamless skin vertices before scattering to drawn vertices via `weld`. Backface-culled body and equipment triangles are then depth-sorted in O(N) across 1,024 buckets bounded to the frame's dynamic tight `[minZ, maxZ]` depth span, merged into contiguous back-to-front body/solid draw runs using reusable typed buffers, and rasterized via `Canvas.drawVertices` with `BlendMode.modulate` over the grayscale skin `ImageShader`.
+- Each frame, lighting (via precomputed sRGB transfer LUTs) and projection run on the ~22k seamless skin vertices before scattering to drawn vertices via `weld`. Backface-culled body and equipment triangles are then depth-sorted in O(N) across 1,024 buckets bounded to the frame's dynamic tight `[minZ, maxZ]` depth span, interleaved across 128 depth bands with contiguous single-layer bands merged into maximal draw runs, compacted per draw run into reusable vertex scratch buffers, and rasterized via `Canvas.drawVertices` with `BlendMode.modulate` over the grayscale skin `ImageShader`.
 - Rendering is isolated behind an internal `ExerciseRenderer` interface so future backends (e.g., `flutter_gpu` once cross-platform stable) can be added without breaking public APIs.
 
 ## Attribution & Licenses
