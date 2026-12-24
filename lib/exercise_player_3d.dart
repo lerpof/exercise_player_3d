@@ -1,6 +1,11 @@
 /// Pure Dart/Flutter 3D animated exercise player for the open-source `TTF1` format.
 library;
 
+export 'src/data/asset_exercise_data_source.dart';
+export 'src/data/exercise_data_source.dart';
+export 'src/data/file_exercise_data_source.dart';
+export 'src/data/memory_exercise_data_source.dart';
+export 'src/data/remote_exercise_data_source.dart';
 export 'src/format/catalog_parser.dart';
 export 'src/format/equipment_parser.dart';
 export 'src/format/rig_parser.dart';

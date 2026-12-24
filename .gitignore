@@ -17,5 +17,5 @@ pubspec.lock
 .DS_Store
 
 # Local example data downloads (keep 300 MB data/ out of repo)
-data/
-example/assets/data/
+/data/
+/example/assets/data/
