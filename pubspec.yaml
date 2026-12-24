@@ -1,0 +1,24 @@
+name: exercise_player_3d
+description: >-
+  Pure Dart/Flutter 3D animated exercise player supporting the open-source
+  TTF1 exercise format, dual-quaternion skinning, equipment, muscle isolation,
+  and mistake comparisons.
+version: 0.1.0
+repository: https://github.com/ermeo/exercise_player_3d
+
+environment:
+  sdk: ^3.6.0
+  flutter: '>=3.27.0'
+
+dependencies:
+  crypto: ^3.0.6
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  path: ^1.9.1
+  vector_math: ^2.1.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  very_good_analysis: ^7.0.0
