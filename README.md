@@ -1,5 +1,10 @@
 # exercise_player_3d
 
+[![CI](https://github.com/lerpof/exercise_player_3d/actions/workflows/ci.yml/badge.svg)](https://github.com/lerpof/exercise_player_3d/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+[**Live Web Demo**](https://lerpof.github.io/exercise_player_3d/)
+
 An open-source, **pure Dart/Flutter** 3D animated exercise player package (no native Swift/Kotlin PlatformViews, no third-party native 3D SDKs) that renders exercises stored in the open-source `TTF1` binary format.
 
 Works across **iOS, Android, macOS, Windows, Linux, and Web**.

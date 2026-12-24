@@ -1,4 +1,5 @@
-# Dev evaluation tooling and local outputs
+# Dev evaluation tooling, CI/GitHub config, and local outputs
+/.github/
 /tool/
 /data/
 /build/

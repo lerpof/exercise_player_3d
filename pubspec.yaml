@@ -4,7 +4,15 @@ description: >-
   TTF1 exercise format, dual-quaternion skinning, equipment, muscle isolation,
   and mistake comparisons.
 version: 0.1.0
+homepage: https://lerpof.github.io/exercise_player_3d/
 repository: https://github.com/lerpof/exercise_player_3d
+issue_tracker: https://github.com/lerpof/exercise_player_3d/issues
+topics:
+  - flutter
+  - 3d
+  - animation
+  - fitness
+  - exercise
 
 environment:
   sdk: ^3.6.0
