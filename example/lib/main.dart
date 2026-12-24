@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:exercise_player_3d/exercise_player_3d.dart';
+// Keep example compatible with both Flutter 3.27+ and 3.50+.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// Default remote CDN base URL serving the MIT-licensed TTF1 exercise dataset.
@@ -142,7 +144,6 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
                               isExpanded: true,
                               value: exercise,
                               items: _catalog
-                                  .take(40)
                                   .map(
                                     (e) => DropdownMenuItem(
                                       value: e,

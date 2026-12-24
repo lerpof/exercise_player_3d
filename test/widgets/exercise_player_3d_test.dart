@@ -4,7 +4,7 @@ import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:exercise_player_3d/src/engine/orbit_camera.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
 import 'package:exercise_player_3d/src/rendering/hit_tester.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 
@@ -83,9 +83,10 @@ void main() {
       final controller = ExercisePlayerController(playing: false);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SizedBox(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: SizedBox(
               width: 300,
               height: 300,
               child: ExercisePlayer3D(
@@ -135,13 +136,12 @@ void main() {
       Object? capturedError;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ExercisePlayer3D(
-              dataSource: MemoryExerciseDataSource(),
-              exerciseId: 'does-not-exist',
-              onError: (err, _) => capturedError = err,
-            ),
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: ExercisePlayer3D(
+            dataSource: MemoryExerciseDataSource(),
+            exerciseId: 'does-not-exist',
+            onError: (err, _) => capturedError = err,
           ),
         ),
       );

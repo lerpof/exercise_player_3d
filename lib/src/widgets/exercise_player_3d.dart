@@ -15,8 +15,8 @@ import 'package:exercise_player_3d/src/rendering/exercise_theme.dart';
 import 'package:exercise_player_3d/src/rendering/hit_tester.dart';
 import 'package:exercise_player_3d/src/widgets/exercise_player_controller.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 
 /// Interactive pure-Flutter 3D animated exercise player widget.
@@ -615,7 +615,7 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
 
     if (_loading || _skin == null || _assets == null) {
       return widget.loadingBuilder?.call(context) ??
-          const Center(child: CircularProgressIndicator.adaptive());
+          ColoredBox(color: widget.theme.middle);
     }
 
     final label = widget.exercise?.name ?? _effectiveExerciseId;
