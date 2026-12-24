@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -747,6 +748,363 @@ void main() {
         rgba[bodyOverBackIdx] - rgba[bodyOverBackIdx + 2],
         lessThan(25),
       );
+    });
+
+    test('validates interleaveBands constructor parameter and defaults to 128',
+        () {
+      expect(CanvasExerciseRenderer().interleaveBands, 128);
+
+      for (final valid in const [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]) {
+        expect(
+          CanvasExerciseRenderer(interleaveBands: valid).interleaveBands,
+          valid,
+        );
+      }
+
+      for (final invalid in const [0, -1, -128, 3, 100, 127, 1025, 2048]) {
+        expect(
+          () => CanvasExerciseRenderer(interleaveBands: invalid),
+          throwsArgumentError,
+          reason: 'interleaveBands=$invalid',
+        );
+      }
+    });
+
+    test(
+        'overlapping body and solid geometry across all depth buckets emits <= 2 * interleaveBands draw calls and preserves intra-layer 1024-bucket order',
+        () {
+      // 512 body triangles and 512 solid triangles interleaved across [-1, 1],
+      // plus an extra pair of body triangles 2 mm apart inside the same band
+      // to verify intra-layer 1024-bucket back-to-front sorting is preserved.
+      const pairs = 512;
+      final bodyPoints = <double>[];
+      final bodyWeld = <int>[];
+      final bodyIdx = <int>[];
+      final solidPos = <double>[];
+      final solidIdx = <int>[];
+
+      for (var i = 0; i < pairs; i++) {
+        final zBody = -1.0 + (2.0 * i) / (pairs - 1);
+        final zSolid = zBody + 0.001;
+        final bBase = i * 3;
+        bodyPoints.addAll([
+          -0.2, -0.2, zBody, //
+          0.2, -0.2, zBody, //
+          0.0, 0.2, zBody, //
+        ]);
+        bodyWeld.addAll([bBase, bBase + 1, bBase + 2]);
+        bodyIdx.addAll([bBase, bBase + 1, bBase + 2]);
+
+        solidPos.addAll([
+          -0.2, -0.2, zSolid, //
+          0.2, -0.2, zSolid, //
+          0.0, 0.2, zSolid, //
+        ]);
+        solidIdx.addAll([bBase, bBase + 1, bBase + 2]);
+      }
+
+      // Add two adjacent body triangles ~4 mm apart (~2 buckets in 2.0 m span,
+      // safely inside the same 8-bucket band) near z = 0.0, deliberately in
+      // reverse mesh order (nearer first, farther second).
+      const extraBase = pairs * 3;
+      bodyPoints.addAll([
+        -0.1, -0.1, 0.002, // nearer extra tri
+        0.1, -0.1, 0.002, //
+        0.0, 0.1, 0.002, //
+        -0.1, -0.1, -0.002, // farther extra tri
+        0.1, -0.1, -0.002, //
+        0.0, 0.1, -0.002, //
+      ]);
+      for (var k = 0; k < 6; k++) {
+        bodyWeld.add(extraBase + k);
+        bodyIdx.add(extraBase + k);
+      }
+
+      final rig = _buildCustomRig(
+        skinPoints: bodyPoints,
+        weld: bodyWeld,
+        indices: bodyIdx,
+      );
+      final eq = _buildCustomEquipment(
+        positions: solidPos,
+        indices: solidIdx,
+      );
+      final scene = _makeScene(
+        builtRig: rig,
+        equipment: [
+          RenderEquipmentInstance(mesh: eq, transform: EquipmentTransform()),
+        ],
+      );
+
+      final renderer = CanvasExerciseRenderer();
+      final order = renderer.inspectDrawOrder(const Size(300, 300), scene);
+
+      expect(order.drawCalls.length, lessThanOrEqualTo(2 * 128));
+      expect(order.drawCalls.length, greaterThan(10));
+
+      // Verify intra-layer 1024-bucket back-to-front order across all body tris
+      // and all solid tris, and specifically that the farther extra tri draws
+      // before the nearer extra tri inside its band.
+      final bodyTriOrder = <int>[];
+      var prevBodyDepth = double.infinity;
+      for (final call in order.drawCalls) {
+        if (!call.isBody) continue;
+        for (var i = 0; i < call.indices.length; i += 3) {
+          final i0 = call.indices[i];
+          final i1 = call.indices[i + 1];
+          final i2 = call.indices[i + 2];
+          final avgDepth = (order.bodyDepth[i0] +
+                  order.bodyDepth[i1] +
+                  order.bodyDepth[i2]) /
+              3.0;
+          // Adjacent triangles in different 1024-buckets must be non-increasing
+          // within 1 bucket quantization (~2 mm).
+          expect(avgDepth, lessThanOrEqualTo(prevBodyDepth + 0.0025));
+          prevBodyDepth = avgDepth;
+          if (i0 == extraBase || i0 == extraBase + 3) {
+            bodyTriOrder.add(i0);
+          }
+        }
+      }
+      expect(bodyTriOrder, orderedEquals([extraBase + 3, extraBase]));
+
+      // Custom coarser band count also caps draw calls at 2 * interleaveBands.
+      final coarseOrder = CanvasExerciseRenderer(interleaveBands: 32)
+          .inspectDrawOrder(const Size(300, 300), scene);
+      expect(coarseOrder.drawCalls.length, lessThanOrEqualTo(2 * 32));
+    });
+
+    test(
+        'body and solid triangles separated by 2 cm over a 2.0 m depth span interleave without band bleed',
+        () {
+      // Depth span = 2.0 m (z from -1.0 to +1.0) via small corner anchors.
+      // At z = -0.37 (non-aligned depth), place back equipment (-0.39), body
+      // (-0.37), and front equipment (-0.35), each separated by 2.0 cm.
+      final rig = _buildCustomRig(
+        skinPoints: [
+          -0.9, -0.9, -1.0, -0.8, -0.9, -1.0, -0.9, -0.8, -1.0, // far anchor
+          0.8, 0.8, 1.0, 0.9, 0.8, 1.0, 0.8, 0.9, 1.0, // near anchor
+          -0.45, -0.45, -0.37, 0.45, -0.45, -0.37, 0.0, 0.45, -0.37, // center
+        ],
+        weld: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        indices: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+      );
+      final backEq = _buildCustomEquipment(
+        positions: [
+          -0.5, -0.5, -0.39, //
+          0.5, -0.5, -0.39, //
+          0.0, 0.5, -0.39, //
+        ],
+        indices: [0, 1, 2],
+      );
+      final frontEq = _buildCustomEquipment(
+        positions: [
+          -0.25, -0.25, -0.35, //
+          0.25, -0.25, -0.35, //
+          0.0, 0.25, -0.35, //
+        ],
+        indices: [0, 1, 2],
+      );
+      final scene = _makeScene(
+        builtRig: rig,
+        equipment: [
+          RenderEquipmentInstance(
+            mesh: frontEq,
+            transform: EquipmentTransform(),
+          ),
+          RenderEquipmentInstance(
+            mesh: backEq,
+            transform: EquipmentTransform(),
+          ),
+        ],
+      );
+
+      final renderer = CanvasExerciseRenderer();
+      final order = renderer.inspectDrawOrder(const Size(200, 200), scene);
+      final evalResult = OcclusionValidator().evaluateDrawOrder(order);
+
+      expect(evalResult.coveredPixels, greaterThan(100));
+      expect(evalResult.bodyEquipmentWrongPixels, 0);
+    });
+
+    test(
+        'render() with compacted Vertices.raw works with/without skinImage, single-run bodyweight, and multi-run interleaved scenes',
+        () async {
+      // Build a 4x4 grayscale skin texture.
+      final texRec = ui.PictureRecorder();
+      ui.Canvas(texRec).drawRect(
+        const Rect.fromLTWH(0, 0, 4, 4),
+        Paint()..color = const Color(0xFFFFFFFF),
+      );
+      final texPic = texRec.endRecording();
+      final skinImage = await texPic.toImage(4, 4);
+      texPic.dispose();
+
+      try {
+        final rig = _buildCustomRig(
+          skinPoints: [
+            -0.6, -0.6, 0.0, // 0
+            0.6, -0.6, 0.0, // 1
+            0.6, 0.6, 0.0, // 2
+            -0.6, 0.6, 0.0, // 3
+          ],
+          weld: [0, 1, 2, 3],
+          // Two triangles sharing vertices 0 and 2 (4 verts, 6 indices) to
+          // exercise vertex reuse deduplication during compaction.
+          indices: [0, 1, 2, 0, 2, 3],
+        );
+        final backEq = _buildCustomEquipment(
+          positions: [
+            -0.7, -0.7, -0.30, //
+            0.7, -0.7, -0.30, //
+            0.0, 0.7, -0.30, //
+          ],
+          indices: [0, 1, 2],
+          color: 0xFF0000,
+        );
+        final frontEq = _buildCustomEquipment(
+          positions: [
+            -0.25, -0.25, 0.30, //
+            0.25, -0.25, 0.30, //
+            0.0, 0.25, 0.30, //
+          ],
+          indices: [0, 1, 2],
+          color: 0x00FF00,
+        );
+
+        final renderer = CanvasExerciseRenderer();
+        final clip = _buildIdentityClip(rig.rig, rig.sha256Hex);
+        final skin = SkinningEngine(clip: clip, rig: rig.rig)..pose(0);
+        final camera = OrbitCamera()
+          ..show(clip.header.camera!, clip.header.bounds);
+
+        for (final activeSkin in [null, skinImage]) {
+          // 1. Single-run bodyweight scene (no equipment)
+          final bodyweightScene = RenderSceneData(
+            skin: skin,
+            camera: camera,
+            equipment: const [],
+            paintWeights: Float32List(rig.rig.skinVertexCount),
+            theme: ExerciseTheme.softBlue,
+            accent: const Color(0xFFFF5A4E),
+            isMistakeHighlight: false,
+            skinImage: activeSkin,
+          );
+          final bwOrder =
+              renderer.inspectDrawOrder(const Size(120, 120), bodyweightScene);
+          expect(bwOrder.drawCalls, hasLength(1));
+          expect(bwOrder.drawCalls.single.isBody, isTrue);
+
+          final bwRec = ui.PictureRecorder();
+          renderer.render(
+            ui.Canvas(bwRec),
+            const Size(120, 120),
+            bodyweightScene,
+          );
+          final bwPic = bwRec.endRecording();
+          final bwImg = await bwPic.toImage(120, 120);
+          bwPic.dispose();
+          bwImg.dispose();
+
+          // 2. Multi-run interleaved scene
+          final multiScene = RenderSceneData(
+            skin: skin,
+            camera: camera,
+            equipment: [
+              RenderEquipmentInstance(
+                mesh: frontEq,
+                transform: EquipmentTransform(),
+              ),
+              RenderEquipmentInstance(
+                mesh: backEq,
+                transform: EquipmentTransform(),
+              ),
+            ],
+            paintWeights: Float32List(rig.rig.skinVertexCount),
+            theme: ExerciseTheme.softBlue,
+            accent: const Color(0xFFFF5A4E),
+            isMistakeHighlight: false,
+            skinImage: activeSkin,
+          );
+          final multiOrderBefore =
+              renderer.inspectDrawOrder(const Size(200, 200), multiScene);
+          expect(multiOrderBefore.drawCalls, hasLength(3));
+
+          final rec = ui.PictureRecorder();
+          renderer.render(ui.Canvas(rec), const Size(200, 200), multiScene);
+          final pic = rec.endRecording();
+          final img = await pic.toImage(200, 200);
+          final bytes = await img.toByteData();
+          pic.dispose();
+          img.dispose();
+
+          final multiOrderAfter =
+              renderer.inspectDrawOrder(const Size(200, 200), multiScene);
+          expect(
+            multiOrderAfter.drawCalls.length,
+            multiOrderBefore.drawCalls.length,
+          );
+          for (var i = 0; i < multiOrderBefore.drawCalls.length; i++) {
+            expect(
+              multiOrderAfter.drawCalls[i].isBody,
+              multiOrderBefore.drawCalls[i].isBody,
+            );
+            expect(
+              multiOrderAfter.drawCalls[i].indices,
+              orderedEquals(multiOrderBefore.drawCalls[i].indices),
+            );
+          }
+
+          final rgba = bytes!.buffer.asUint8List();
+          const centerIdx = (100 * 200 + 100) * 4;
+          expect(rgba[centerIdx + 1], greaterThan(rgba[centerIdx] + 40));
+          expect(rgba[centerIdx + 1], greaterThan(rgba[centerIdx + 2] + 40));
+
+          const bodyOverBackIdx = (130 * 200 + 100) * 4;
+          expect(
+            rgba[bodyOverBackIdx] - rgba[bodyOverBackIdx + 2],
+            lessThan(25),
+          );
+        }
+      } finally {
+        skinImage.dispose();
+      }
+    });
+
+    test('static sRGB LUTs match math.pow reference within <= 1/255', () {
+      double refSrgbToLinear(double c) => c <= 0.04045
+          ? c / 12.92
+          : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+      double refLinearToSrgb(double c) => c <= 0.0031308
+          ? c * 12.92
+          : 1.055 * math.pow(c, 1.0 / 2.4).toDouble() - 0.055;
+
+      for (var byte = 0; byte <= 255; byte++) {
+        final actual = CanvasExerciseRenderer.srgbByteToLinear(byte);
+        final expected = refSrgbToLinear(byte / 255.0);
+        expect(actual, closeTo(expected, 1e-12), reason: 'byte=$byte');
+      }
+
+      const samples = 10000;
+      for (var i = 0; i <= samples; i++) {
+        final x = i / samples;
+        final actualByte = CanvasExerciseRenderer.linearToSrgbByte(x);
+        final expected = refLinearToSrgb(x);
+        expect(actualByte, inInclusiveRange(0, 255));
+        expect(
+          (actualByte / 255.0 - expected).abs(),
+          lessThanOrEqualTo(1.0 / 255.0 + 1e-12),
+          reason: 'x=$x actualByte=$actualByte expected=$expected',
+        );
+      }
+
+      // Clamping & NaN safety
+      expect(CanvasExerciseRenderer.linearToSrgbByte(-0.5), 0);
+      expect(CanvasExerciseRenderer.linearToSrgbByte(0), 0);
+      expect(CanvasExerciseRenderer.linearToSrgbByte(1), 255);
+      expect(CanvasExerciseRenderer.linearToSrgbByte(1.5), 255);
+      expect(CanvasExerciseRenderer.linearToSrgbByte(double.nan), 0);
     });
   });
 }
