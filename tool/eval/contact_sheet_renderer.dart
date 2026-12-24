@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -12,6 +13,8 @@ import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
 import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
+
+import 'occlusion_validator.dart';
 
 /// Layer 2 headless Flutter [Canvas] renderer that composites labeled keyframe
 /// tiles into a PNG contact sheet for visual or multimodal-agent inspection.
@@ -84,7 +87,9 @@ class ContactSheetRenderer {
   ///
   /// Renders keyframes at `0%`, `25%`, `50%`, and `75%` of `skin.frames` in a
   /// 2x2 grid. When [highlightFrame] is provided, expands to a 2x3 grid with an
-  /// anomaly-badged tile at [highlightFrame] and an optional [anomalySummary].
+  /// anomaly-badged tile at [highlightFrame] (optionally orbited to
+  /// [highlightViewpoint] and tinted with [occlusionOverlay]) and an optional
+  /// [anomalySummary].
   Future<Uint8List> render({
     required ExerciseSceneAssets assets,
     required String exerciseId,
@@ -92,6 +97,8 @@ class ContactSheetRenderer {
     String mode = 'good',
     Exercise? exercise,
     int? highlightFrame,
+    OcclusionViewpoint? highlightViewpoint,
+    OcclusionFrameResult? occlusionOverlay,
     String? anomalySummary,
     bool highlightMuscles = true,
   }) async {
@@ -109,6 +116,15 @@ class ContactSheetRenderer {
     final headerCamera = assets.clip.header.camera;
     if (headerCamera != null) {
       camera.show(headerCamera, assets.clip.header.bounds);
+    }
+    OrbitCamera? anomalyCamera;
+    if (highlightFrame != null && highlightViewpoint != null) {
+      anomalyCamera = OrbitCamera();
+      highlightViewpoint.applyToCamera(
+        anomalyCamera,
+        framing: headerCamera,
+        bounds: assets.clip.header.bounds,
+      );
     }
 
     final totalFrames = skin.frames;
@@ -129,9 +145,12 @@ class ContactSheetRenderer {
     final dims = sheetDimensions(hasHighlightFrame: hasHighlight);
     final renderer = CanvasExerciseRenderer();
     ui.Image? skinImage;
+    ui.Image? overlayImage;
 
     try {
       skinImage = await _decodeSkinImage(assets.skinBytes);
+      overlayImage =
+          hasHighlight ? await _decodeMaskOverlay(occlusionOverlay) : null;
       final weights = <String, double>{mode: 1.0};
       final mistake = _findMistake(exercise, mode);
       final guideRadius = assets.clip.header.guides[mode]?.radius;
@@ -169,6 +188,10 @@ class ContactSheetRenderer {
             getRing: () => vertexRing ??= VertexRing(skin),
           );
 
+          final tileCamera = (tile.isAnomaly && anomalyCamera != null)
+              ? anomalyCamera
+              : camera;
+
           _drawTile(
             canvas: canvas,
             dx: dx,
@@ -181,7 +204,7 @@ class ContactSheetRenderer {
             renderer: renderer,
             scene: RenderSceneData(
               skin: skin,
-              camera: camera,
+              camera: tileCamera,
               equipment: assembler.instances,
               paintWeights: paintWeights,
               theme: theme,
@@ -189,6 +212,8 @@ class ContactSheetRenderer {
               isMistakeHighlight: isMistakeHighlight,
               skinImage: skinImage,
             ),
+            highlightViewpoint: tile.isAnomaly ? highlightViewpoint : null,
+            overlayImage: tile.isAnomaly ? overlayImage : null,
           );
         }
 
@@ -233,6 +258,7 @@ class ContactSheetRenderer {
         image.dispose();
       }
     } finally {
+      overlayImage?.dispose();
       skinImage?.dispose();
       renderer.dispose();
     }
@@ -249,6 +275,8 @@ class ContactSheetRenderer {
     required String mode,
     required CanvasExerciseRenderer renderer,
     required RenderSceneData scene,
+    OcclusionViewpoint? highlightViewpoint,
+    ui.Image? overlayImage,
   }) {
     final w = tileWidth.toDouble();
     final h = tileHeight.toDouble();
@@ -268,7 +296,11 @@ class ContactSheetRenderer {
       );
       final pct =
           totalFrames <= 1 ? 0 : (tile.frame * 100 / (totalFrames - 1)).round();
-      final prefix = tile.isAnomaly ? '[ANOMALY] ' : '';
+      final prefix = !tile.isAnomaly
+          ? ''
+          : (highlightViewpoint != null
+              ? '[ANOMALY ${highlightViewpoint.label}] '
+              : '[ANOMALY] ');
       final caption =
           '$prefix$exerciseId (${sex.key}) — $mode | frame ${tile.frame}/$totalFrames ($pct%)';
       _drawText(
@@ -287,6 +319,21 @@ class ContactSheetRenderer {
       ..translate(0, capH)
       ..clipRect(Offset.zero & sceneSize);
     renderer.render(canvas, sceneSize, scene);
+    if (tile.isAnomaly && overlayImage != null) {
+      canvas.drawImageRect(
+        overlayImage,
+        Rect.fromLTWH(
+          0,
+          0,
+          overlayImage.width.toDouble(),
+          overlayImage.height.toDouble(),
+        ),
+        Offset.zero & sceneSize,
+        Paint()
+          ..filterQuality = ui.FilterQuality.none
+          ..color = const Color.fromARGB(115, 255, 255, 255),
+      );
+    }
     canvas.restore();
 
     if (tile.isAnomaly) {
@@ -423,6 +470,40 @@ class ContactSheetRenderer {
       '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
     ]);
     return candidates;
+  }
+
+  static Future<ui.Image?> _decodeMaskOverlay(
+    OcclusionFrameResult? overlay,
+  ) async {
+    if (overlay == null || overlay.width <= 0 || overlay.height <= 0) {
+      return null;
+    }
+    final pixelCount = overlay.width * overlay.height;
+    if (overlay.mask.length < pixelCount) return null;
+
+    var hasAny = false;
+    final rgba = Uint8List(pixelCount * 4);
+    for (var i = 0; i < pixelCount; i++) {
+      if (overlay.mask[i] != OcclusionFrameResult.maskClean) {
+        hasAny = true;
+        final off = i * 4;
+        rgba[off] = 255;
+        rgba[off + 1] = 45;
+        rgba[off + 2] = 32;
+        rgba[off + 3] = 255;
+      }
+    }
+    if (!hasAny) return null;
+
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      rgba,
+      overlay.width,
+      overlay.height,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    return completer.future;
   }
 
   static Future<ui.Image?> _decodeSkinImage(Uint8List skinBytes) async {

@@ -5,6 +5,7 @@ import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../tool/eval/contact_sheet_renderer.dart';
+import '../../tool/eval/occlusion_validator.dart';
 import '../test_helpers.dart';
 
 Future<({int width, int height, Uint8List rgba})> _decodePngRgba(
@@ -412,6 +413,111 @@ void main() {
           }
         }
         expect(diffCount, greaterThan(50));
+      },
+    );
+
+    test(
+      'highlightViewpoint and occlusionOverlay tint anomaly tile with red mask and rotate viewpoint',
+      () async {
+        final assets = _buildSyntheticAssets();
+        const renderer = ContactSheetRenderer(
+          tileWidth: 160,
+          tileHeight: 160,
+          captionHeight: 20,
+        );
+
+        // Synthetic 16x16 mask with the center 8x8 quadrant marked as bodyEquipment bleed.
+        final mask = Uint8List(16 * 16);
+        for (var y = 4; y < 12; y++) {
+          for (var x = 4; x < 12; x++) {
+            mask[y * 16 + x] = OcclusionFrameResult.maskBodyEquipment;
+          }
+        }
+        final overlay = OcclusionFrameResult(
+          width: 16,
+          height: 16,
+          viewpoint: OcclusionViewpoint.orbitPlus90,
+          coveredPixels: 256,
+          bodyEquipmentWrongPixels: 64,
+          equipmentSelfWrongPixels: 0,
+          maxBodyEquipmentDepthError: 0.1,
+          maxEquipmentSelfDepthError: 0,
+          mask: mask,
+        );
+
+        final defaultAnglePng = await renderer.render(
+          assets: assets,
+          exerciseId: 'synthetic-press',
+          sex: ExerciseSex.male,
+          highlightFrame: 1,
+          anomalySummary: 'occlusion bleed',
+        );
+        final rotatedUnmaskedPng = await renderer.render(
+          assets: assets,
+          exerciseId: 'synthetic-press',
+          sex: ExerciseSex.male,
+          highlightFrame: 1,
+          highlightViewpoint: OcclusionViewpoint.orbitPlus90,
+          anomalySummary: 'occlusion bleed',
+        );
+        final rotatedMaskedPng = await renderer.render(
+          assets: assets,
+          exerciseId: 'synthetic-press',
+          sex: ExerciseSex.male,
+          highlightFrame: 1,
+          highlightViewpoint: OcclusionViewpoint.orbitPlus90,
+          occlusionOverlay: overlay,
+          anomalySummary: 'occlusion bleed',
+        );
+
+        expect(rotatedMaskedPng.sublist(0, 8), equals(pngMagic));
+        final defaultAngle = await _decodePngRgba(defaultAnglePng);
+        final rotatedUnmasked = await _decodePngRgba(rotatedUnmaskedPng);
+        final rotatedMasked = await _decodePngRgba(rotatedMaskedPng);
+
+        expect(rotatedMasked.width, equals(320));
+        expect(rotatedMasked.height, equals(480));
+
+        // Tile 4 (bottom-left: x 0..160, y 320..480) differs when viewpoint changes.
+        var viewpointSceneDiffs = 0;
+        for (var y = 340; y < 480; y++) {
+          for (var x = 0; x < 160; x++) {
+            final i = (y * rotatedUnmasked.width + x) * 4;
+            if (defaultAngle.rgba[i] != rotatedUnmasked.rgba[i] ||
+                defaultAngle.rgba[i + 1] != rotatedUnmasked.rgba[i + 1] ||
+                defaultAngle.rgba[i + 2] != rotatedUnmasked.rgba[i + 2]) {
+              viewpointSceneDiffs++;
+            }
+          }
+        }
+        expect(viewpointSceneDiffs, greaterThan(50));
+
+        // Red overlay tints the masked center quadrant of tile 4 without altering unmasked pixels.
+        var redTintedPixels = 0;
+        var unmaskedCornerDiffs = 0;
+        for (var y = 340; y < 480; y++) {
+          for (var x = 0; x < 160; x++) {
+            final i = (y * rotatedMasked.width + x) * 4;
+            final dr = rotatedMasked.rgba[i] - rotatedUnmasked.rgba[i];
+            final dg = rotatedMasked.rgba[i + 1] - rotatedUnmasked.rgba[i + 1];
+            final db = rotatedMasked.rgba[i + 2] - rotatedUnmasked.rgba[i + 2];
+            if (dr != 0 || dg != 0 || db != 0) {
+              // Masked pixels sit in center (x in [40..120), y in [375..445)).
+              if (x < 30 || x > 130 || y < 365 || y > 455) {
+                unmaskedCornerDiffs++;
+              }
+              if (dr >= 5 &&
+                  dg < -30 &&
+                  db < -30 &&
+                  rotatedMasked.rgba[i] > rotatedMasked.rgba[i + 1] &&
+                  rotatedMasked.rgba[i] > rotatedMasked.rgba[i + 2]) {
+                redTintedPixels++;
+              }
+            }
+          }
+        }
+        expect(unmaskedCornerDiffs, equals(0));
+        expect(redTintedPixels, greaterThan(500));
       },
     );
   });

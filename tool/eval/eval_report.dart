@@ -223,10 +223,10 @@ class EvalReport {
 
     buf
       ..writeln(
-        '| Exercise | Sex | Rig | Severity | Kind | Mode | Frame | Metric | Threshold | Affected | Detail |',
+        '| Exercise | Sex | Rig | Severity | Kind | Mode | Frame | View | Metric | Threshold | Affected | Detail |',
       )
       ..writeln(
-        '| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |',
+        '| --- | --- | --- | --- | --- | --- | ---: | --- | ---: | ---: | ---: | --- |',
       );
 
     final shown = flagged.take(topLimit);
@@ -234,15 +234,17 @@ class EvalReport {
       if (r.loadError != null) {
         buf.writeln(
           '| `${r.exerciseId}` | ${r.sex} | `${r.rigName}` | error | '
-          'loadError | - | - | - | - | - | ${_escapeCell(r.loadError!)} |',
+          'loadError | - | - | - | - | - | - | ${_escapeCell(r.loadError!)} |',
         );
         continue;
       }
       final top = r.anomalies.first;
+      final viewCell =
+          top.viewpoint != null ? _escapeCell(top.viewpoint!) : '-';
       buf.writeln(
         '| `${r.exerciseId}` | ${r.sex} | `${r.rigName}` | '
         '${top.severity.name} | ${top.kind.name} | `${top.mode}` | '
-        '${top.frame} | ${top.metric.toStringAsFixed(3)} | '
+        '${top.frame} | $viewCell | ${top.metric.toStringAsFixed(3)} | '
         '${top.threshold.toStringAsFixed(3)} | ${top.affectedCount} | '
         '${_escapeCell(top.detail)} |',
       );

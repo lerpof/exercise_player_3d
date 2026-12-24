@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../tool/eval/animation_validator.dart';
 import '../../tool/eval/contact_sheet_renderer.dart';
 import '../../tool/eval/eval_config.dart';
+import '../../tool/eval/eval_report.dart';
 import '../../tool/eval/eval_sweep.dart';
 import '../test_helpers.dart';
 
@@ -141,7 +142,17 @@ void main() {
       expect(config.outDir, EvalConfig.defaultOutDir);
       expect(config.frameStride, 1);
       expect(config.failOnWarning, isFalse);
+      expect(config.checkOcclusion, isTrue);
       expect(config.showHelp, isFalse);
+    });
+
+    test('parses --no-occlusion and rejects inline values', () {
+      final config = EvalConfig.parse(['--all', '--no-occlusion']);
+      expect(config.checkOcclusion, isFalse);
+      expect(
+        () => EvalConfig.parse(['--all', '--no-occlusion=foo']),
+        throwsFormatException,
+      );
     });
 
     test('parses --rig-sample and explicit options', () {
@@ -201,10 +212,12 @@ void main() {
         '--frame-stride',
         '2',
         '--fail-on-warning',
+        '--no-occlusion',
       ]);
 
       final json = original.toJson();
       expect(json.containsKey('showHelp'), isFalse);
+      expect(json['checkOcclusion'], isFalse);
       final restored = EvalConfig.fromJson(json);
       expect(restored.selectionMode, original.selectionMode);
       expect(restored.exerciseIds, original.exerciseIds);
@@ -216,7 +229,13 @@ void main() {
       expect(restored.outDir, original.outDir);
       expect(restored.frameStride, original.frameStride);
       expect(restored.failOnWarning, original.failOnWarning);
+      expect(restored.checkOcclusion, isFalse);
       expect(restored.showHelp, isFalse);
+
+      final defaulted = EvalConfig.fromJson(<String, Object?>{
+        'selectionMode': 'all',
+      });
+      expect(defaulted.checkOcclusion, isTrue);
     });
 
     test('rejects invalid flag combinations and values', () {
@@ -584,5 +603,262 @@ void main() {
       expect(result.report.passedClips, 1);
       expect(ds.loadedRigs, equals(['rig-a', 'rig-a']));
     });
+
+    test(
+        'catches synthetic body-equipment occlusion by default, surfaces viewpoint in reports, renders sheet, and skips with --no-occlusion',
+        () async {
+      // Body triangle at z=+0.20, equipment triangle at z=+0.10, default camera at +X.
+      // Geometry is completely valid; `front` view exposes body/equipment bleed.
+      final synRig = _buildZPlaneRig(z: 0.20);
+      final eqBytes = _buildZPlaneEquipment(z: 0.10);
+      final clipBytes = _buildZPlaneClip(
+        rigHash: synRig.sha256Hex,
+        stationary: 'bench',
+      );
+      final ds = MemoryExerciseDataSource(
+        clips: {'occlusion-press-male': clipBytes},
+        rigs: {'z-rig': (json: synRig.json, bin: synRig.bin)},
+        equipment: {'bench': eqBytes},
+        skins: {ExerciseSex.male: fakeSkin},
+      );
+
+      final defaultResult = await EvalSweep(
+        dataSource: ds,
+        config: EvalConfig(
+          selectionMode: EvalSelectionMode.exercise,
+          exerciseIds: const ['occlusion-press'],
+          sexFilter: EvalSexFilter.male,
+          outDir: tempOut.path,
+        ),
+        renderer: smallRenderer,
+      ).run();
+
+      expect(defaultResult.exitCode, 1);
+      expect(defaultResult.report.errorClips, 1);
+      final topAnomaly = defaultResult.report.results.single.anomalies.first;
+      expect(topAnomaly.kind, AnomalyKind.bodyEquipmentOcclusion);
+      expect(topAnomaly.viewpoint, 'front');
+      expect(
+        defaultResult.renderedSheets,
+        equals([
+          p.join(tempOut.path, 'sheets', 'occlusion-press-male-good.png'),
+        ]),
+      );
+      expect(
+        File(defaultResult.renderedSheets.single).existsSync(),
+        isTrue,
+      );
+
+      final reportJson = jsonDecode(
+        await File(defaultResult.reportJsonPath).readAsString(),
+      ) as Map<String, Object?>;
+      final resultsJson = reportJson['results']! as List<Object?>;
+      final clipJson = resultsJson.single! as Map<String, Object?>;
+      final modesJson = clipJson['modes']! as Map<String, Object?>;
+      final goodJson = modesJson['good']! as Map<String, Object?>;
+      final anomaliesJson = goodJson['anomalies']! as List<Object?>;
+      final firstAnomalyJson = anomaliesJson.first! as Map<String, Object?>;
+      expect(firstAnomalyJson['viewpoint'], 'front');
+
+      final reportMd =
+          await File(defaultResult.reportMarkdownPath).readAsString();
+      expect(reportMd, contains('front'));
+
+      // Direct EvalReport.toMarkdown check when detail does not repeat viewpoint.
+      final syntheticReport = EvalReport(
+        results: [
+          ClipAuditResult(
+            exerciseId: 'squat',
+            sex: 'male',
+            rigName: 'rig-a',
+            frameCount: 10,
+            modes: {
+              'good': ModeAuditResult(
+                mode: 'good',
+                framesEvaluated: 4,
+                anomalies: const [
+                  AnimationAnomaly(
+                    kind: AnomalyKind.bodyEquipmentOcclusion,
+                    severity: AnomalySeverity.error,
+                    mode: 'good',
+                    frame: 5,
+                    metric: 0.05,
+                    threshold: 0.015,
+                    detail: 'bar bleed',
+                    viewpoint: 'orbit+90',
+                  ),
+                ],
+              ),
+            },
+          ),
+        ],
+      );
+      expect(syntheticReport.toMarkdown(), contains('orbit+90'));
+
+      // Skipping occlusion with --no-occlusion passes cleanly.
+      final skippedOut = await Directory.systemTemp.createTemp('eval_no_occ_');
+      addTearDown(() async {
+        if (skippedOut.existsSync()) {
+          await skippedOut.delete(recursive: true);
+        }
+      });
+      final noOccResult = await EvalSweep(
+        dataSource: ds,
+        config: EvalConfig.parse([
+          '--exercise',
+          'occlusion-press',
+          '--sex',
+          'male',
+          '--no-occlusion',
+          '--out-dir',
+          skippedOut.path,
+        ]),
+        renderer: smallRenderer,
+      ).run();
+
+      expect(noOccResult.exitCode, 0);
+      expect(noOccResult.report.passedClips, 1);
+      expect(noOccResult.renderedSheets, isEmpty);
+    });
   });
+}
+
+({String json, Uint8List bin, String sha256Hex}) _buildZPlaneRig({
+  required double z,
+}) {
+  final weld = Uint16List.fromList([0, 1, 2]);
+  final uv = Uint16List.fromList([0, 0, 65535, 0, 32768, 65535]);
+  final indices = Uint16List.fromList([0, 1, 2]);
+  final spans = Uint8List.fromList([1, 1, 1]);
+  final bones = Uint8List.fromList([0, 0, 0]);
+  final bind = Float32List.fromList([
+    -0.45, -0.45, z, 1.0, //
+    0.45, -0.45, z, 1.0, //
+    0.0, 0.45, z, 1.0, //
+  ]);
+
+  final builder = BytesBuilder();
+  final layout = <String, List<int>>{};
+  void addSection(String name, TypedData data, {int align = 4}) {
+    final rem = builder.length % align;
+    if (rem != 0) builder.add(Uint8List(align - rem));
+    final offset = builder.length;
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    builder.add(bytes);
+    layout[name] = [offset, bytes.length];
+  }
+
+  addSection('weld', weld, align: 2);
+  addSection('uv', uv, align: 2);
+  addSection('indices', indices, align: 2);
+  addSection('spans', spans, align: 1);
+  addSection('bones', bones, align: 1);
+  addSection('bind', bind);
+
+  final bin = builder.toBytes();
+  final sha256Hex = RigParser.computeSha256(bin);
+  final jsonStr = jsonEncode({
+    'layout': layout,
+    'joints': ['pelvis'],
+    'counts': [3],
+    'colors': [0xBDC6C7],
+  });
+  return (json: jsonStr, bin: bin, sha256Hex: sha256Hex);
+}
+
+({String json, Uint8List bin}) _buildZPlaneEquipment({required double z}) {
+  final positions = Float32List.fromList([
+    -0.35, -0.35, z, //
+    0.35, -0.35, z, //
+    0.0, 0.35, z, //
+  ]);
+  final normals = Float32List.fromList([
+    0, 0, 1, //
+    0, 0, 1, //
+    0, 0, 1, //
+  ]);
+  final indices = Uint16List.fromList([0, 1, 2]);
+
+  final builder = BytesBuilder();
+  final layout = <String, List<int>>{};
+  void addSection(String name, TypedData data, {int align = 4}) {
+    final rem = builder.length % align;
+    if (rem != 0) builder.add(Uint8List(align - rem));
+    final offset = builder.length;
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    builder.add(bytes);
+    layout[name] = [offset, bytes.length];
+  }
+
+  addSection('positions', positions);
+  addSection('normals', normals);
+  addSection('indices', indices, align: 2);
+
+  final bin = builder.toBytes();
+  final jsonStr = jsonEncode({
+    'layout': layout,
+    'counts': [3],
+    'colors': [0xD4D4D4],
+  });
+  return (json: jsonStr, bin: bin);
+}
+
+Uint8List _buildZPlaneClip({
+  required String rigHash,
+  required String stationary,
+}) {
+  final depth = Float32List.fromList([0.0, 0.5]);
+  final good = Float32List.fromList([
+    1, 0, 0, 0, //
+    0, 1, 0, 0, //
+    0, 0, 1, 0, //
+    1, 0, 0, 0, //
+    0, 1, 0, 0, //
+    0, 0, 1, 0, //
+  ]);
+  final faces = Uint16List.fromList([0]);
+  final builder = BytesBuilder();
+  final layout = <String, List<int>>{};
+  void addSection(String name, TypedData data, {int align = 4}) {
+    final rem = builder.length % align;
+    if (rem != 0) builder.add(Uint8List(align - rem));
+    final offset = builder.length;
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    builder.add(bytes);
+    layout[name] = [offset, bytes.length];
+  }
+
+  addSection('depth', depth);
+  addSection('good', good);
+  addSection('faces', faces, align: 2);
+
+  return buildSyntheticTtf1(
+    header: <String, Object?>{
+      'rig': 'z-rig',
+      'rigHash': rigHash,
+      'fps': 30,
+      'steps': [
+        [0],
+      ],
+      'paths': {'good': 'good'},
+      'counts': [3],
+      'colors': [0xBDC6C7],
+      'camera': {
+        'center': [0.0, 0.0, 0.0],
+        'from': [1.0, 0.0, 0.0],
+        'height': 1.2,
+        'width': 1.2,
+      },
+      'bounds': [
+        [-2.0, -2.0, -2.0],
+        [2.0, 2.0, 2.0],
+      ],
+      'stationary': stationary,
+      'layout': layout,
+    },
+    payload: builder.toBytes(),
+  );
 }
