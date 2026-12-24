@@ -130,6 +130,229 @@ void main() {
       expect(engine.points[1], closeTo(1, 1e-4));
       expect(engine.points[2], closeTo(0, 1e-4));
     });
+
+    test('pivot SLERP midpoint rotates forward around joint pivot', () {
+      // upperL pivot for body-grip-female: (-0.081, 0.795, -0.039) * 1.71
+      const height = 1.71;
+      const px = -0.081 * height;
+      const py = 0.795 * height;
+      const pz = -0.039 * height;
+
+      final weld = Uint16List.fromList([0, 1, 2]);
+      final uv = Uint16List.fromList([0, 0, 1, 0, 0, 1]);
+      final indices = Uint16List.fromList([0, 1, 2]);
+      final spans = Uint8List.fromList([1, 1, 1]);
+      final bones = Uint8List.fromList([0, 0, 0]);
+      final bind = Float32List.fromList([
+        // v0 at pivot, v1 offset +0.2 on X from pivot, v2 offset +0.2 on Y
+        px, py, pz, 1,
+        px + 0.2, py, pz, 1,
+        px, py + 0.2, pz, 1,
+      ]);
+
+      final b = BytesBuilder();
+      final layout = <String, List<int>>{};
+      void add(String k, TypedData d, {int align = 4}) {
+        final rem = b.length % align;
+        if (rem != 0) b.add(Uint8List(align - rem));
+        final off = b.length;
+        final raw = d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
+        b.add(raw);
+        layout[k] = [off, raw.length];
+      }
+
+      add('weld', weld, align: 2);
+      add('uv', uv, align: 2);
+      add('indices', indices, align: 2);
+      add('spans', spans, align: 1);
+      add('bones', bones, align: 1);
+      add('bind', bind);
+
+      final rigBin = b.toBytes();
+      final rigJson = jsonEncode({
+        'layout': layout,
+        'joints': ['upperL'],
+        'counts': [3],
+        'colors': [0xFFFFFF],
+      });
+      final rig = RigParser.parse(headerJson: rigJson, binary: rigBin);
+
+      // Key 0: identity. Key 1: +90 deg about Z fixing pivot p: t = p - Rz(90)*p = (px + py, py - px, 0)
+      final good = Float32List.fromList([
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, -1, 0, px + py,
+        1, 0, 0, py - px,
+        0, 0, 1, 0,
+      ]);
+      final depth = Float32List.fromList([0.0, 0.5, 1.0]);
+      final cb = BytesBuilder();
+      final cLayout = <String, List<int>>{};
+      void addC(String k, TypedData d) {
+        final off = cb.length;
+        final raw = d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
+        cb.add(raw);
+        cLayout[k] = [off, raw.length];
+      }
+
+      addC('depth', depth);
+      addC('good', good);
+
+      final clip = Ttf1Parser.parseClip(
+        buildSyntheticTtf1(
+          header: {
+            'rig': 'body-grip-female',
+            'rigHash': RigParser.computeSha256(rigBin),
+            'fps': 30,
+            'steps': [
+              [0],
+            ],
+            'paths': {'good': 'good'},
+            'counts': [3],
+            'colors': [0xFFFFFF],
+            'layout': cLayout,
+          },
+          payload: cb.toBytes(),
+        ),
+      );
+
+      final engine = SkinningEngine(clip: clip, rig: rig)..pose(1);
+      // Midpoint t=0.5 (+45 deg around Z): pivot stays fixed, v1 rotates +45 deg
+      expect(engine.points[0], closeTo(px, 1e-4));
+      expect(engine.points[1], closeTo(py, 1e-4));
+      expect(engine.points[2], closeTo(pz, 1e-4));
+      const d45 = 0.2 * math.sqrt1_2;
+      expect(engine.points[3], closeTo(px + d45, 1e-4));
+      expect(engine.points[4], closeTo(py + d45, 1e-4));
+      expect(engine.points[5], closeTo(pz, 1e-4));
+    });
+
+    test('DQS on grip joint with non-identity rest preserves rigid transform', () {
+      // Build a 2-joint rig (upperL + gripL) matching body-grip-female.
+      // Compute gripL rest basis matching Skin.kt to place both joints in a
+      // consistent rigid pose (key 0 = rest, key 1 = whole body rotated +90 deg Z).
+      const height = 1.71;
+      final along = Vector3(-0.43, -1, 0.1)..normalize();
+      final side = along.cross(Vector3(0, 0, 1))..normalize();
+      final forward = side.cross(along);
+      final restMat = Matrix3.columns(side, along, forward);
+      final palmWorld = restMat.transformed(Vector3(0, 0.09, 0.015));
+      final gripOrigin = Vector3(-0.184 * height, 0.541 * height, 0) + palmWorld;
+
+      // Local offset in gripL space for a hand vertex; compute its world rest position
+      // so both upperL (origin=0, rest=I) and gripL (origin=gripOrigin, rest=restMat)
+      // bind to the exact same world point!
+      final localGrip = Vector3(0.03, -0.05, 0.02);
+      final worldPt = restMat.transformed(localGrip) + gripOrigin;
+
+      final weld = Uint16List.fromList([0, 1, 2]);
+      final uv = Uint16List.fromList([0, 0, 1, 0, 0, 1]);
+      final indices = Uint16List.fromList([0, 1, 2]);
+      // v0: 2-bone DQS (0.5 upperL + 0.5 gripL) -> _arm[0] == 1
+      // v1: 1-bone LBS (1.0 gripL) at same point
+      // v2: 1-bone LBS (1.0 upperL) shifted for non-degenerate triangle
+      final spans = Uint8List.fromList([2, 1, 1]);
+      final bones = Uint8List.fromList([0, 1, 1, 0]);
+      final bind = Float32List.fromList([
+        worldPt.x * 0.5, worldPt.y * 0.5, worldPt.z * 0.5, 0.5,
+        localGrip.x * 0.5, localGrip.y * 0.5, localGrip.z * 0.5, 0.5,
+        localGrip.x, localGrip.y, localGrip.z, 1.0,
+        worldPt.x + 0.1, worldPt.y, worldPt.z, 1.0,
+      ]);
+
+      final b = BytesBuilder();
+      final layout = <String, List<int>>{};
+      void add(String k, TypedData d, {int align = 4}) {
+        final rem = b.length % align;
+        if (rem != 0) b.add(Uint8List(align - rem));
+        final off = b.length;
+        final raw = d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
+        b.add(raw);
+        layout[k] = [off, raw.length];
+      }
+
+      add('weld', weld, align: 2);
+      add('uv', uv, align: 2);
+      add('indices', indices, align: 2);
+      add('spans', spans, align: 1);
+      add('bones', bones, align: 1);
+      add('bind', bind);
+
+      final rigBin = b.toBytes();
+      final rigJson = jsonEncode({
+        'layout': layout,
+        'joints': ['upperL', 'gripL'],
+        'counts': [3],
+        'colors': [0xFFFFFF],
+      });
+      final rig = RigParser.parse(headerJson: rigJson, binary: rigBin);
+
+      // Key 0: body at rest (upperL = I, gripL = [restMat | gripOrigin])
+      // Key 1: whole body rotated +90 deg around Z: Rz90 * [M | t]
+      final rz90 = Matrix3.rotationZ(math.pi / 2);
+      final gripRot1 = rz90.multiplied(restMat);
+      final gripOrg1 = rz90.transformed(gripOrigin);
+
+      List<double> packMat(Matrix3 r, Vector3 t) => [
+        r.entry(0, 0), r.entry(0, 1), r.entry(0, 2), t.x,
+        r.entry(1, 0), r.entry(1, 1), r.entry(1, 2), t.y,
+        r.entry(2, 0), r.entry(2, 1), r.entry(2, 2), t.z,
+      ];
+
+      final good = Float32List.fromList([
+        ...packMat(Matrix3.identity(), Vector3.zero()),
+        ...packMat(restMat, gripOrigin),
+        ...packMat(rz90, Vector3.zero()),
+        ...packMat(gripRot1, gripOrg1),
+      ]);
+      final depth = Float32List.fromList([0.0, 1.0]);
+      final cb = BytesBuilder();
+      final cLayout = <String, List<int>>{};
+      void addC(String k, TypedData d) {
+        final off = cb.length;
+        final raw = d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
+        cb.add(raw);
+        cLayout[k] = [off, raw.length];
+      }
+
+      addC('depth', depth);
+      addC('good', good);
+
+      final clip = Ttf1Parser.parseClip(
+        buildSyntheticTtf1(
+          header: {
+            'rig': 'body-grip-female',
+            'rigHash': RigParser.computeSha256(rigBin),
+            'fps': 30,
+            'steps': [
+              [0],
+            ],
+            'paths': {'good': 'good'},
+            'counts': [3],
+            'colors': [0xFFFFFF],
+            'layout': cLayout,
+          },
+          payload: cb.toBytes(),
+        ),
+      );
+
+      final engine = SkinningEngine(clip: clip, rig: rig)..pose(0);
+      // At rest (frame 0), DQS v0 must equal LBS v1 == worldPt.
+      expect(engine.points[0], closeTo(engine.points[3], 1e-4));
+      expect(engine.points[1], closeTo(engine.points[4], 1e-4));
+      expect(engine.points[2], closeTo(engine.points[5], 1e-4));
+
+      // Under rigid +90 deg Z rotation (frame 1), DQS v0 must still equal LBS v1.
+      engine.pose(1);
+      final expected1 = rz90.transformed(worldPt);
+      expect(engine.points[0], closeTo(expected1.x, 1e-4));
+      expect(engine.points[1], closeTo(expected1.y, 1e-4));
+      expect(engine.points[2], closeTo(expected1.z, 1e-4));
+      expect(engine.points[0], closeTo(engine.points[3], 1e-4));
+      expect(engine.points[1], closeTo(engine.points[4], 1e-4));
+      expect(engine.points[2], closeTo(engine.points[5], 1e-4));
+    });
   });
 
   group('PaintSolver', () {

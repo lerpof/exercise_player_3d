@@ -141,7 +141,7 @@ class SkinningEngine {
         final joint = _joints[_bones[c]];
         final w = _bind[4 * c + 3];
         vb.setValues(_bind[4 * c], _bind[4 * c + 1], _bind[4 * c + 2]);
-        joint.rest.rotate(vb);
+        _rotateVector(joint.rest, vb);
         va
           ..add(vb)
           ..addScaled(joint.origin, w);
@@ -386,7 +386,7 @@ class SkinningEngine {
       _qa.setFrom(_qa * _qb);
 
       _vb.setFrom(_joints[i].origin);
-      _qa.rotate(_vb);
+      _rotateVector(_qa, _vb);
       _va
         ..setValues(_now[k + 3], _now[k + 7], _now[k + 11])
         ..sub(_vb);
@@ -576,7 +576,7 @@ class SkinningEngine {
       ..y = _va.y + (_vb.y - _va.y) * t
       ..z = _va.z + (_vb.z - _va.z) * t;
     _vb.setFrom(pivot);
-    _qa.rotate(_vb);
+    _rotateVector(_qa, _vb);
     _va.sub(_vb);
 
     final rot = _qa.asRotationMatrix();
@@ -593,6 +593,25 @@ class SkinningEngine {
     out[k + 9] = rot.entry(2, 1);
     out[k + 10] = rot.entry(2, 2);
     out[k + 11] = _va.z;
+  }
+
+  // vector_math's Quaternion.rotate computes conj(q) * v * q (inverse); use forward q * v * conj(q).
+  static void _rotateVector(Quaternion q, Vector3 v) {
+    final qx = q.x;
+    final qy = q.y;
+    final qz = q.z;
+    final qw = q.w;
+    final vx = v.x;
+    final vy = v.y;
+    final vz = v.z;
+    final tx = 2.0 * (qy * vz - qz * vy);
+    final ty = 2.0 * (qz * vx - qx * vz);
+    final tz = 2.0 * (qx * vy - qy * vx);
+    v.setValues(
+      vx + qw * tx + (qy * tz - qz * ty),
+      vy + qw * ty + (qz * tx - qx * tz),
+      vz + qw * tz + (qx * ty - qy * tx),
+    );
   }
 
   static void _slerpInPlace(Quaternion a, Quaternion b, double t) {
@@ -665,7 +684,7 @@ class SkinningEngine {
         ..setFromRotation(basis)
         ..normalize();
       final offset = Vector3(0, 0.09, open ? 0 : 0.015);
-      rest.rotate(offset);
+      _rotateVector(rest, offset);
       origin
         ..setFrom(female ? at(0.184, 0.541, 0) : at(0.212, 0.52, -0.004))
         ..add(offset);
