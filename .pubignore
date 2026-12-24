@@ -3,6 +3,7 @@
 /data/
 /build/
 /example/assets/data/
+/example/assets/exercises/
 
 # Dart / Flutter / IDE / FVM / macOS
 .dart_tool/
