@@ -600,6 +600,217 @@ void main() {
       }
       expect(calls, 0);
     });
+
+    test('rejects traversal id in catalog.json without writing outside outDir',
+        () async {
+      final parentDir =
+          await Directory.systemTemp.createTemp('ex3d_cli_traversal_cat_');
+      addTearDown(() async {
+        if (parentDir.existsSync()) await parentDir.delete(recursive: true);
+      });
+      final nestedOut = Directory(p.join(parentDir.path, 'out'));
+      final badCatalog = jsonEncode([
+        {
+          'id': '../escape',
+          'name': 'Escape',
+          'muscles': <Object>[],
+          'mistakes': <Object>[],
+          'frames': 2,
+          'fps': 30,
+        },
+      ]);
+      final client = MockClient((request) async {
+        if (request.url.path == '/data/catalog.json') {
+          return http.Response(badCatalog, 200);
+        }
+        return http.Response.bytes(pushUpMaleClip, 200);
+      });
+
+      final err = StringBuffer();
+      final code = await runDatasetCli(
+        [
+          'fetch',
+          '--all',
+          '--sex',
+          'male',
+          '--out',
+          nestedOut.path,
+          '--base-url',
+          'https://cdn.example.com/data/',
+        ],
+        httpClient: client,
+        out: StringBuffer(),
+        err: err,
+      );
+
+      expect(code, isNot(0));
+      expect(err.toString(), contains('Invalid catalog exercise ID'));
+      expect(parentDir.listSync(), isEmpty);
+    });
+
+    test(
+        'rejects traversal rig and equipment names in TTF1 headers without writing outside outDir',
+        () async {
+      final cases = <String, Uint8List>{
+        'rig': buildSyntheticClip(
+          rigHash: rigData.sha256Hex,
+          rig: '../../evil',
+        ),
+        'prop': buildSyntheticClip(
+          rigHash: rigData.sha256Hex,
+          prop: '../../evil',
+        ),
+        'stationary': buildSyntheticClip(
+          rigHash: rigData.sha256Hex,
+          stationary: '../../evil',
+        ),
+        'pieces': buildSyntheticClip(
+          rigHash: rigData.sha256Hex,
+          pieces: [
+            ['../../evil', 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+          ],
+        ),
+        'rigid': buildSyntheticClip(
+          rigHash: rigData.sha256Hex,
+          rigid: ['../../evil'],
+        ),
+      };
+
+      for (final entry in cases.entries) {
+        final parentDir =
+            await Directory.systemTemp.createTemp('ex3d_cli_traversal_hdr_');
+        addTearDown(() async {
+          if (parentDir.existsSync()) await parentDir.delete(recursive: true);
+        });
+        final nestedOut = Directory(p.join(parentDir.path, 'sub', 'out'));
+        final serverFiles = buildServerFiles();
+        serverFiles['/data/clips/push-up-male.bin'] = entry.value;
+        final client = MockClient((request) async {
+          final bytes = serverFiles[request.url.path];
+          if (bytes == null) return http.Response('Not Found', 404);
+          return http.Response.bytes(bytes, 200);
+        });
+
+        final err = StringBuffer();
+        final code = await runDatasetCli(
+          [
+            'fetch',
+            '--exercises',
+            'push-up',
+            '--sex',
+            'male',
+            '--out',
+            nestedOut.path,
+            '--base-url',
+            'https://cdn.example.com/data/',
+          ],
+          httpClient: client,
+          out: StringBuffer(),
+          err: err,
+        );
+
+        expect(code, isNot(0), reason: 'Expected failure for ${entry.key}');
+        expect(err.toString(), contains('../../evil'));
+        expect(
+          parentDir.listSync().map((e) => p.basename(e.path)).toList(),
+          ['sub'],
+          reason: 'Unexpected write outside outDir for ${entry.key}',
+        );
+      }
+    });
+
+    test('fails cleanly on invalid TTF1 magic bytes and malformed header JSON',
+        () async {
+      final invalidClips = <String, ({Uint8List bytes, String expected})>{
+        'magic': (
+          bytes: Uint8List.fromList(List<int>.filled(32, 0x41)),
+          expected: 'Invalid TTF1 magic bytes',
+        ),
+        'json': (
+          bytes: () {
+            final bytes = Uint8List(32);
+            bytes[0] = 0x54;
+            bytes[1] = 0x54;
+            bytes[2] = 0x46;
+            bytes[3] = 0x31;
+            ByteData.sublistView(bytes, 4, 8).setUint32(0, 32, Endian.little);
+            final badJson = utf8.encode('{not-json');
+            bytes
+              ..setRange(8, 8 + badJson.length, badJson)
+              ..fillRange(8 + badJson.length, 32, 0x20);
+            return bytes;
+          }(),
+          expected: 'Unexpected',
+        ),
+      };
+
+      for (final entry in invalidClips.entries) {
+        final caseDir =
+            await Directory.systemTemp.createTemp('ex3d_cli_bad_ttf1_');
+        addTearDown(() async {
+          if (caseDir.existsSync()) await caseDir.delete(recursive: true);
+        });
+        final serverFiles = buildServerFiles();
+        serverFiles['/data/clips/push-up-male.bin'] = entry.value.bytes;
+        final client = MockClient((request) async {
+          final bytes = serverFiles[request.url.path];
+          if (bytes == null) return http.Response('Not Found', 404);
+          return http.Response.bytes(bytes, 200);
+        });
+
+        final err = StringBuffer();
+        final code = await runDatasetCli(
+          [
+            'fetch',
+            '--exercises',
+            'push-up',
+            '--sex',
+            'male',
+            '--out',
+            caseDir.path,
+            '--base-url',
+            'https://cdn.example.com/data/',
+          ],
+          httpClient: client,
+          out: StringBuffer(),
+          err: err,
+        );
+
+        expect(code, isNot(0), reason: 'Expected failure for ${entry.key}');
+        expect(err.toString(), contains(entry.value.expected));
+      }
+    });
+
+    test('fails cleanly on HTTP 404 during fetch', () async {
+      final serverFiles = buildServerFiles()
+        ..remove('/data/clips/push-up-male.bin');
+      final client = MockClient((request) async {
+        final bytes = serverFiles[request.url.path];
+        if (bytes == null) return http.Response('Not Found', 404);
+        return http.Response.bytes(bytes, 200);
+      });
+
+      final err = StringBuffer();
+      final code = await runDatasetCli(
+        [
+          'fetch',
+          '--exercises',
+          'push-up',
+          '--sex',
+          'male',
+          '--out',
+          outDir.path,
+          '--base-url',
+          'https://cdn.example.com/data/',
+        ],
+        httpClient: client,
+        out: StringBuffer(),
+        err: err,
+      );
+
+      expect(code, isNot(0));
+      expect(err.toString(), contains('404'));
+    });
   });
 
   group('Dataset CLI upload', () {
@@ -892,6 +1103,39 @@ void main() {
           'b',
           '--endpoint',
           'https://example.com',
+        ],
+        [
+          'upload',
+          '--dir',
+          dataDir.path,
+          '--provider',
+          's3',
+          '--bucket',
+          'b',
+          '--prefix',
+          '../evil',
+        ],
+        [
+          'upload',
+          '--dir',
+          dataDir.path,
+          '--provider',
+          's3',
+          '--bucket',
+          'b',
+          '--prefix',
+          'exercises/../evil',
+        ],
+        [
+          'upload',
+          '--dir',
+          dataDir.path,
+          '--provider',
+          's3',
+          '--bucket',
+          'b',
+          '--prefix',
+          './exercises',
         ],
         [
           'upload',

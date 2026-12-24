@@ -490,7 +490,7 @@ Future<int> _runFetch(
   required StringSink out,
   required StringSink err,
 }) async {
-  final baseUri = _normalizeBaseUri(Uri.parse(options.baseUrl));
+  final baseUri = Uri.parse(options.baseUrl);
   final outRoot = Directory(options.outDir);
 
   final Uint8List catalogBytes;
@@ -542,30 +542,27 @@ Future<int> _runFetch(
   final requiredEquipment = <String>{};
   var tempCounter = 0;
 
-  Future<Uint8List> ensureAssetBytes(String relativePath) async {
+  Future<Uint8List?> ensureAsset(
+    String relativePath, {
+    bool readExisting = false,
+  }) async {
     final target = _resolveRelativeFile(outRoot, relativePath);
     if (!options.force && target.existsSync()) {
-      return target.readAsBytes();
+      return readExisting ? target.readAsBytes() : null;
     }
     final bytes = await _httpGetBytes(client, baseUri.resolve(relativePath));
     await _writeAtomically(target, bytes, tempCounter++);
     return bytes;
   }
 
-  Future<void> ensureAsset(String relativePath) async {
-    final target = _resolveRelativeFile(outRoot, relativePath);
-    if (!options.force && target.existsSync()) {
-      return;
-    }
-    final bytes = await _httpGetBytes(client, baseUri.resolve(relativePath));
-    await _writeAtomically(target, bytes, tempCounter++);
-  }
-
   try {
     for (final entry in selectedEntries) {
       final id = entry['id']! as String;
       for (final sex in sexes) {
-        final clipBytes = await ensureAssetBytes('clips/$id-$sex.bin');
+        final clipBytes = (await ensureAsset(
+          'clips/$id-$sex.bin',
+          readExisting: true,
+        ))!;
         final deps = _parseTtf1Dependencies(clipBytes, 'clips/$id-$sex.bin');
         requiredRigs.add(deps.rig);
         requiredEquipment.addAll(deps.equipmentNames);
@@ -616,6 +613,9 @@ Future<int> _runFetch(
     err.writeln('Error: ${e.message}');
     return 1;
   } on FormatException catch (e) {
+    err.writeln('Error: ${e.message}');
+    return 1;
+  } on FileSystemException catch (e) {
     err.writeln('Error: ${e.message}');
     return 1;
   }
@@ -804,11 +804,12 @@ String _missingBinaryMessage(String executable, ProcessException error) {
   if (rig is! String || rig.isEmpty) {
     throw FormatException('TTF1 header in $label missing required rig name');
   }
+  _validateSafeId(rig, 'rig name in $label');
 
   final equipment = <String>{};
   void addNonEmpty(Object? value) {
     if (value is String && value.isNotEmpty) {
-      equipment.add(value);
+      equipment.add(_validateSafeId(value, 'equipment name in $label'));
     }
   }
 
@@ -846,6 +847,7 @@ List<Map<String, Object?>> _parseCatalogEntries(Uint8List bytes) {
     if (id is! String || id.isEmpty) {
       throw const FormatException('Catalog entry missing string "id"');
     }
+    _validateSafeId(id, 'catalog exercise ID');
     entries.add(item);
   }
   return entries;
@@ -872,8 +874,30 @@ Future<http.Response?> _tryHttpGet(http.Client client, Uri uri) async {
   }
 }
 
-File _resolveRelativeFile(Directory root, String relativePath) =>
-    File(p.joinAll([root.path, ...relativePath.split('/')]));
+final _safeIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+String _validateSafeId(String value, String label) {
+  if (value.isEmpty ||
+      value.contains('..') ||
+      !_safeIdPattern.hasMatch(value)) {
+    throw FormatException(
+      'Invalid $label "$value": must be a single safe identifier segment.',
+    );
+  }
+  return value;
+}
+
+File _resolveRelativeFile(Directory root, String relativePath) {
+  final joined = p.joinAll([root.path, ...relativePath.split('/')]);
+  final rootAbs = p.normalize(p.absolute(root.path));
+  final targetAbs = p.normalize(p.absolute(joined));
+  if (!p.isWithin(rootAbs, targetAbs)) {
+    throw FormatException(
+      'Refusing to resolve path outside output directory: "$relativePath".',
+    );
+  }
+  return File(targetAbs);
+}
 
 Future<void> _writeAtomically(
   File target,
@@ -904,6 +928,13 @@ Uri _normalizeBaseUri(Uri uri) =>
 String _normalizePrefix(String raw) {
   final segments =
       raw.trim().split('/').where((segment) => segment.isNotEmpty).toList();
+  for (final segment in segments) {
+    if (segment == '.' || segment == '..') {
+      throw FormatException(
+        'Invalid --prefix value "$raw": path traversal segments are not allowed.',
+      );
+    }
+  }
   return segments.join('/');
 }
 

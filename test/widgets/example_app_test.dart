@@ -226,7 +226,7 @@ void main() {
         await settleFrames(tester);
 
         expect(
-          find.textContaining('bin/dataset.dart fetch'),
+          find.textContaining('exercise_player_3d:dataset fetch'),
           findsOneWidget,
         );
 
@@ -235,7 +235,10 @@ void main() {
         await settleFrames(tester);
 
         expect(find.text('Barbell Bench Press'), findsOneWidget);
-        expect(find.textContaining('bin/dataset.dart fetch'), findsNothing);
+        expect(
+          find.textContaining('exercise_player_3d:dataset fetch'),
+          findsNothing,
+        );
       },
     );
   });

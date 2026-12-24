@@ -163,7 +163,6 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
 
   Future<void> _loadCatalog() async {
     final generation = ++_catalogLoadGeneration;
-    final previousId = _selectedExercise?.id;
     try {
       final list = await _dataSource.loadCatalog();
       if (!mounted || generation != _catalogLoadGeneration) return;
@@ -177,11 +176,8 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
         return;
       }
       final initial = list.firstWhere(
-        (e) => e.id == previousId,
-        orElse: () => list.firstWhere(
-          (e) => e.id == 'barbell-bench-press',
-          orElse: () => list.first,
-        ),
+        (e) => e.id == 'barbell-bench-press',
+        orElse: () => list.first,
       );
       setState(() {
         _catalog = list;
@@ -239,40 +235,46 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: Row(
-              children: [
-                SegmentedButton<ExampleDataMode>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
-                      value: ExampleDataMode.remote,
-                      label: Text('Remote'),
-                    ),
-                    ButtonSegment(
-                      value: ExampleDataMode.local,
-                      label: Text('Local'),
-                    ),
-                  ],
-                  selected: {_mode},
-                  onSelectionChanged: (s) => _switchMode(s.first),
-                ),
-                const Spacer(),
-                SegmentedButton<ExerciseSex>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
-                      value: ExerciseSex.male,
-                      label: Text('M'),
-                    ),
-                    ButtonSegment(
-                      value: ExerciseSex.female,
-                      label: Text('F'),
-                    ),
-                  ],
-                  selected: {_sex},
-                  onSelectionChanged: (s) => setState(() => _sex = s.first),
-                ),
-              ],
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SegmentedButton<ExampleDataMode>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: ExampleDataMode.remote,
+                        label: Text('Remote'),
+                      ),
+                      ButtonSegment(
+                        value: ExampleDataMode.local,
+                        label: Text('Local'),
+                      ),
+                    ],
+                    selected: {_mode},
+                    onSelectionChanged: (s) => _switchMode(s.first),
+                  ),
+                  SegmentedButton<ExerciseSex>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: ExerciseSex.male,
+                        label: Text('M'),
+                      ),
+                      ButtonSegment(
+                        value: ExerciseSex.female,
+                        label: Text('F'),
+                      ),
+                    ],
+                    selected: {_sex},
+                    onSelectionChanged: (s) => setState(() => _sex = s.first),
+                  ),
+                ],
+              ),
             ),
           ),
           Expanded(
@@ -363,7 +365,7 @@ class _CatalogErrorView extends StatelessWidget {
             'clips/, rigs/, equipment/, and skins/.',
       ExampleDataMode.local =>
         'Local assets are unavailable. Run from the package root:\n'
-            'dart run bin/dataset.dart fetch '
+            'dart run exercise_player_3d:dataset fetch '
             '--exercises barbell-bench-press,push-up,dumbbell-curl '
             '--out example/assets/exercises',
       ExampleDataMode.remote =>
