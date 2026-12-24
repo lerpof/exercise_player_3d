@@ -136,7 +136,9 @@ class EquipmentSubdivider {
       return [for (final item in items) item.mesh];
     }
 
-    for (final edgeLen in _backoffSequence(targetMaxEdgeLength)) {
+    final steps = _backoffSequence(targetMaxEdgeLength);
+    for (var stepIndex = 0; stepIndex < steps.length; stepIndex++) {
+      final edgeLen = steps[stepIndex];
       final candidate = List<ExerciseEquipment?>.filled(items.length, null);
       var totalVerts = 0;
       var exceeded = false;
@@ -168,11 +170,105 @@ class EquipmentSubdivider {
       }
 
       if (!exceeded) {
-        return [for (final mesh in candidate) mesh!];
+        final settled = [for (final mesh in candidate) mesh!];
+        if (stepIndex == 0 || totalVerts >= maxTotalVertices) {
+          return settled;
+        }
+        return _refineWithinBudget(
+          items,
+          settled,
+          totalVerts: totalVerts,
+          coarseEdge: edgeLen,
+        );
       }
     }
 
     return [for (final item in items) item.mesh];
+  }
+
+  List<ExerciseEquipment> _refineWithinBudget(
+    List<({ExerciseEquipment mesh, Vector3 scale})> items,
+    List<ExerciseEquipment> result, {
+    required int totalVerts,
+    required double coarseEdge,
+  }) {
+    final maxEdges = <double>[
+      for (var i = 0; i < items.length; i++)
+        _meshMaxScaledEdge(
+          result[i],
+          items[i].scale.x.abs() + 0.0,
+          items[i].scale.y.abs() + 0.0,
+          items[i].scale.z.abs() + 0.0,
+        ),
+    ];
+    final order = List<int>.generate(items.length, (i) => i)
+      ..sort((a, b) => maxEdges[b].compareTo(maxEdges[a]));
+
+    var usedVerts = totalVerts;
+    for (final idx in order) {
+      if (usedVerts >= maxTotalVertices) break;
+      if (maxEdges[idx] <= targetMaxEdgeLength + 1e-4) continue;
+
+      final item = items[idx];
+      final sx = item.scale.x.abs() + 0.0;
+      final sy = item.scale.y.abs() + 0.0;
+      final sz = item.scale.z.abs() + 0.0;
+      var itemBudget = result[idx].vertexCount + (maxTotalVertices - usedVerts);
+
+      final atTarget = _subdivideWithCache(
+        item.mesh,
+        sx: sx,
+        sy: sy,
+        sz: sz,
+        maxEdgeLength: targetMaxEdgeLength,
+        vertexCap: itemBudget,
+      );
+      if (atTarget != null) {
+        usedVerts += atTarget.vertexCount - result[idx].vertexCount;
+        result[idx] = atTarget;
+        continue;
+      }
+
+      var lo = targetMaxEdgeLength;
+      var hi = math.min(coarseEdge, maxEdges[idx]);
+      for (var iter = 0; iter < 4; iter++) {
+        final mid = (lo + hi) * 0.5;
+        final cand = _subdivideWithCache(
+          item.mesh,
+          sx: sx,
+          sy: sy,
+          sz: sz,
+          maxEdgeLength: mid,
+          vertexCap: itemBudget,
+        );
+        if (cand != null) {
+          usedVerts += cand.vertexCount - result[idx].vertexCount;
+          result[idx] = cand;
+          itemBudget = cand.vertexCount + (maxTotalVertices - usedVerts);
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+    }
+    return result;
+  }
+
+  static double _meshMaxScaledEdge(
+    ExerciseEquipment mesh,
+    double sx,
+    double sy,
+    double sz,
+  ) {
+    final pos = mesh.positions;
+    final idx = mesh.indices;
+    var maxSq = 0.0;
+    for (var i = 0; i + 2 < idx.length; i += 3) {
+      final edgeSq =
+          _triLongestEdgeSq(pos, idx[i], idx[i + 1], idx[i + 2], sx, sy, sz);
+      if (edgeSq > maxSq) maxSq = edgeSq;
+    }
+    return math.sqrt(maxSq);
   }
 
   static List<double> _backoffSequence(double baseEdge) {

@@ -467,5 +467,53 @@ void main() {
         expect(anomalies, isEmpty);
       },
     );
+
+    test(
+      'refines oversized triangles within remaining vertex budget after coarse uniform backoff',
+      () {
+        // 10 disconnected 2.0 m x 0.04 m quads in heavyMesh + 1 quad in lightMesh.
+        // Uniform 0.36 m exceeds maxTotalVertices=425, forcing uniform backoff to
+        // 0.54 m (~200 verts), leaving >200 unused vertices. Refinement should
+        // bring heavyMesh below 0.36 m within 425.
+        final heavyPos = <double>[];
+        final heavyIdx = <int>[];
+        for (var q = 0; q < 10; q++) {
+          final base = q * 4;
+          final y = q * 0.1;
+          heavyPos.addAll([
+            0.0, y, 0.0, //
+            2.0, y, 0.0, //
+            2.0, y + 0.04, 0.0, //
+            0.0, y + 0.04, 0.0, //
+          ]);
+          heavyIdx.addAll([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        final heavyMesh = _buildEquipment(
+          positions: heavyPos,
+          indices: heavyIdx,
+        );
+        final lightMesh = _buildEquipment(
+          positions: [
+            0.0, 0.0, 0.0, //
+            1.8, 0.0, 0.0, //
+            1.8, 0.04, 0.0, //
+            0.0, 0.04, 0.0, //
+          ],
+          indices: [0, 1, 2, 0, 2, 3],
+        );
+
+        final subdivider = EquipmentSubdivider(maxTotalVertices: 425);
+        final out = subdivider.subdivideScene([
+          (mesh: heavyMesh, scale: Vector3(1, 1, 1)),
+          (mesh: lightMesh, scale: Vector3(1, 1, 1)),
+        ]);
+
+        expect(out, hasLength(2));
+        final totalVerts = out[0].vertexCount + out[1].vertexCount;
+        expect(totalVerts, lessThanOrEqualTo(425));
+        expect(_maxScaledEdge(out[0]), lessThan(0.36));
+        expect(_maxScaledEdge(out[1]), lessThanOrEqualTo(0.54));
+      },
+    );
   });
 }
