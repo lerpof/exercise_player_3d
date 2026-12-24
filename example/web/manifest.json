@@ -1,11 +1,11 @@
 {
-    "name": "exercise_player_3d_example",
-    "short_name": "exercise_player_3d_example",
+    "name": "exercise_player_3d Demo",
+    "short_name": "exercise_player_3d",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Interactive 3D exercise player demo powered by exercise_player_3d.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
