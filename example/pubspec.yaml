@@ -1,0 +1,19 @@
+name: exercise_player_3d_example
+description: Minimal example app demonstrating exercise_player_3d.
+publish_to: none
+
+environment:
+  sdk: ^3.6.0
+  flutter: '>=3.27.0'
+
+dependencies:
+  exercise_player_3d:
+    path: ../
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  very_good_analysis: ^7.0.0
+
+flutter:
+  uses-material-design: true
