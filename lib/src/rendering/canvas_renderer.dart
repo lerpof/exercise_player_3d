@@ -59,8 +59,9 @@ class RenderDrawOrder {
 }
 
 /// Pure Flutter [ExerciseRenderer] backed by `Canvas.drawVertices`, GPU-sampled
-/// skin `ImageShader` modulation, per-vertex 3-lamp studio lighting, and O(N)
-/// dynamic-bounds 1024-bucket run-merged depth sorting.
+/// skin `ImageShader` modulation, per-vertex 3-lamp studio lighting with
+/// precomputed sRGB transfer LUTs, 1024-bucket intra-layer sorting, 128-band
+/// run-merged body/equipment interleaving, and per-run vertex compaction.
 class CanvasExerciseRenderer extends ExerciseRenderer {
   /// Creates a [CanvasExerciseRenderer] grouping the 1024 sorted depth buckets
   /// into [interleaveBands] bands for body/equipment interleaving.
@@ -229,7 +230,6 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
               stampTable: _solidCompactStamp,
               remapTable: _solidCompactRemap,
             );
-      if (outVerts <= 0) continue;
 
       final verts = ui.Vertices.raw(
         ui.VertexMode.triangles,
@@ -404,6 +404,7 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     }
 
     if (_compactStamp >= 0x7FFFFFFF) {
+      // Clear both stamp tables together since _compactStamp is shared across layers.
       _bodyCompactStamp.fillRange(0, _bodyCompactStamp.length, 0);
       _solidCompactStamp.fillRange(0, _solidCompactStamp.length, 0);
       _compactStamp = 0;

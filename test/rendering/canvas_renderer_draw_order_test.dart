@@ -20,11 +20,17 @@ import '../test_helpers.dart';
   required List<double> skinPoints,
   required List<int> weld,
   required List<int> indices,
+  List<int>? uv,
 }) {
   final skinCount = skinPoints.length ~/ 3;
   final drawnCount = weld.length;
+  assert(
+    uv == null || uv.length == drawnCount * 2,
+    'uv length must equal drawnCount * 2',
+  );
   final weldList = Uint16List.fromList(weld);
-  final uvList = Uint16List(drawnCount * 2);
+  final uvList =
+      uv != null ? Uint16List.fromList(uv) : Uint16List(drawnCount * 2);
   final idxList = Uint16List.fromList(indices);
   final spans = Uint8List.fromList(List<int>.filled(skinCount, 1));
   final bones = Uint8List(skinCount);
@@ -774,7 +780,7 @@ void main() {
         'overlapping body and solid geometry across all depth buckets emits <= 2 * interleaveBands draw calls and preserves intra-layer 1024-bucket order',
         () {
       // 512 body triangles and 512 solid triangles interleaved across [-1, 1],
-      // plus an extra pair of body triangles 2 mm apart inside the same band
+      // plus an extra pair of body triangles 4 mm apart inside the same band
       // to verify intra-layer 1024-bucket back-to-front sorting is preserved.
       const pairs = 512;
       final bodyPoints = <double>[];
@@ -847,22 +853,25 @@ void main() {
       // before the nearer extra tri inside its band.
       final bodyTriOrder = <int>[];
       var prevBodyDepth = double.infinity;
+      var prevSolidDepth = double.infinity;
       for (final call in order.drawCalls) {
-        if (!call.isBody) continue;
+        final depthArr = call.isBody ? order.bodyDepth : order.solidDepth;
         for (var i = 0; i < call.indices.length; i += 3) {
           final i0 = call.indices[i];
           final i1 = call.indices[i + 1];
           final i2 = call.indices[i + 2];
-          final avgDepth = (order.bodyDepth[i0] +
-                  order.bodyDepth[i1] +
-                  order.bodyDepth[i2]) /
-              3.0;
+          final avgDepth = (depthArr[i0] + depthArr[i1] + depthArr[i2]) / 3.0;
           // Adjacent triangles in different 1024-buckets must be non-increasing
           // within 1 bucket quantization (~2 mm).
-          expect(avgDepth, lessThanOrEqualTo(prevBodyDepth + 0.0025));
-          prevBodyDepth = avgDepth;
-          if (i0 == extraBase || i0 == extraBase + 3) {
-            bodyTriOrder.add(i0);
+          if (call.isBody) {
+            expect(avgDepth, lessThanOrEqualTo(prevBodyDepth + 0.0025));
+            prevBodyDepth = avgDepth;
+            if (i0 == extraBase || i0 == extraBase + 3) {
+              bodyTriOrder.add(i0);
+            }
+          } else {
+            expect(avgDepth, lessThanOrEqualTo(prevSolidDepth + 0.0025));
+            prevSolidDepth = avgDepth;
           }
         }
       }
@@ -930,12 +939,17 @@ void main() {
     test(
         'render() with compacted Vertices.raw works with/without skinImage, single-run bodyweight, and multi-run interleaved scenes',
         () async {
-      // Build a 4x4 grayscale skin texture.
+      // Build a non-uniform 4x4 skin texture: left half dark red, right half bright blue.
       final texRec = ui.PictureRecorder();
-      ui.Canvas(texRec).drawRect(
-        const Rect.fromLTWH(0, 0, 4, 4),
-        Paint()..color = const Color(0xFFFFFFFF),
-      );
+      ui.Canvas(texRec)
+        ..drawRect(
+          const Rect.fromLTWH(0, 0, 2, 4),
+          Paint()..color = const Color(0xFF802020),
+        )
+        ..drawRect(
+          const Rect.fromLTWH(2, 0, 2, 4),
+          Paint()..color = const Color(0xFF4080FF),
+        );
       final texPic = texRec.endRecording();
       final skinImage = await texPic.toImage(4, 4);
       texPic.dispose();
@@ -943,15 +957,21 @@ void main() {
       try {
         final rig = _buildCustomRig(
           skinPoints: [
-            -0.6, -0.6, 0.0, // 0
-            0.6, -0.6, 0.0, // 1
-            0.6, 0.6, 0.0, // 2
-            -0.6, 0.6, 0.0, // 3
+            -0.6, -0.6, 0.0, // 0: bottom-left
+            0.6, -0.6, 0.0, // 1: bottom-right
+            0.6, 0.6, 0.0, // 2: top-right
+            -0.6, 0.6, 0.0, // 3: top-left
           ],
           weld: [0, 1, 2, 3],
-          // Two triangles sharing vertices 0 and 2 (4 verts, 6 indices) to
-          // exercise vertex reuse deduplication during compaction.
-          indices: [0, 1, 2, 0, 2, 3],
+          uv: [
+            0, 65535, // 0: left-bottom
+            65535, 65535, // 1: right-bottom
+            65535, 0, // 2: right-top
+            0, 0, // 3: left-top
+          ],
+          // Start from vertex 1 so compacted vertex indices differ from source
+          // vertex indices (1->0, 2->1, 3->2, 0->3) while sharing vertices 1 & 3.
+          indices: [1, 2, 3, 1, 3, 0],
         );
         final backEq = _buildCustomEquipment(
           positions: [
@@ -1003,8 +1023,37 @@ void main() {
           );
           final bwPic = bwRec.endRecording();
           final bwImg = await bwPic.toImage(120, 120);
+          final bwBytes = await bwImg.toByteData();
           bwPic.dispose();
           bwImg.dispose();
+
+          final bwRgba = bwBytes!.buffer.asUint8List();
+          const bwTopLeftIdx = (35 * 120 + 40) * 4;
+          const bwBottomRightIdx = (85 * 120 + 80) * 4;
+          if (activeSkin == null) {
+            expect(
+              (bwRgba[bwTopLeftIdx] - bwRgba[bwTopLeftIdx + 2]).abs(),
+              lessThan(25),
+            );
+            expect(
+              (bwRgba[bwBottomRightIdx] - bwRgba[bwBottomRightIdx + 2]).abs(),
+              lessThan(25),
+            );
+          } else {
+            // Left half samples dark red, right half samples bright blue.
+            expect(
+              bwRgba[bwTopLeftIdx],
+              greaterThan(bwRgba[bwTopLeftIdx + 2] + 20),
+            );
+            expect(
+              bwRgba[bwBottomRightIdx + 2],
+              greaterThan(bwRgba[bwBottomRightIdx] + 40),
+            );
+            expect(
+              bwRgba[bwBottomRightIdx + 2],
+              greaterThan(bwRgba[bwTopLeftIdx + 2] + 60),
+            );
+          }
 
           // 2. Multi-run interleaved scene
           final multiScene = RenderSceneData(
@@ -1060,11 +1109,27 @@ void main() {
           expect(rgba[centerIdx + 1], greaterThan(rgba[centerIdx] + 40));
           expect(rgba[centerIdx + 1], greaterThan(rgba[centerIdx + 2] + 40));
 
-          const bodyOverBackIdx = (130 * 200 + 100) * 4;
-          expect(
-            rgba[bodyOverBackIdx] - rgba[bodyOverBackIdx + 2],
-            lessThan(25),
-          );
+          const bodyLeftOverBackIdx = (135 * 200 + 70) * 4;
+          const bodyRightOverBackIdx = (135 * 200 + 130) * 4;
+          if (activeSkin == null) {
+            expect(
+              rgba[bodyLeftOverBackIdx] - rgba[bodyLeftOverBackIdx + 2],
+              lessThan(25),
+            );
+            expect(
+              rgba[bodyRightOverBackIdx] - rgba[bodyRightOverBackIdx + 2],
+              lessThan(25),
+            );
+          } else {
+            expect(
+              rgba[bodyLeftOverBackIdx],
+              greaterThan(rgba[bodyLeftOverBackIdx + 2] + 20),
+            );
+            expect(
+              rgba[bodyRightOverBackIdx + 2],
+              greaterThan(rgba[bodyRightOverBackIdx] + 40),
+            );
+          }
         }
       } finally {
         skinImage.dispose();
@@ -1099,11 +1164,18 @@ void main() {
         );
       }
 
-      // Clamping & NaN safety
+      // Clamping & NaN/Inf safety
+      expect(CanvasExerciseRenderer.srgbByteToLinear(-1), 0.0);
+      expect(CanvasExerciseRenderer.srgbByteToLinear(256), 1.0);
       expect(CanvasExerciseRenderer.linearToSrgbByte(-0.5), 0);
       expect(CanvasExerciseRenderer.linearToSrgbByte(0), 0);
       expect(CanvasExerciseRenderer.linearToSrgbByte(1), 255);
       expect(CanvasExerciseRenderer.linearToSrgbByte(1.5), 255);
+      expect(CanvasExerciseRenderer.linearToSrgbByte(double.infinity), 255);
+      expect(
+        CanvasExerciseRenderer.linearToSrgbByte(double.negativeInfinity),
+        0,
+      );
       expect(CanvasExerciseRenderer.linearToSrgbByte(double.nan), 0);
     });
   });
