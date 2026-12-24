@@ -59,11 +59,45 @@ class RenderDrawOrder {
 }
 
 /// Pure Flutter [ExerciseRenderer] backed by `Canvas.drawVertices`, GPU-sampled
-/// skin `ImageShader` modulation, per-vertex 3-lamp studio lighting, and O(N)
-/// dynamic-bounds 1024-bucket run-merged depth sorting.
+/// skin `ImageShader` modulation, per-vertex 3-lamp studio lighting with
+/// precomputed sRGB transfer LUTs, 1024-bucket intra-layer sorting, 128-band
+/// run-merged body/equipment interleaving, and per-run vertex compaction.
 class CanvasExerciseRenderer extends ExerciseRenderer {
+  /// Creates a [CanvasExerciseRenderer] grouping the 1024 sorted depth buckets
+  /// into [interleaveBands] bands for body/equipment interleaving.
+  CanvasExerciseRenderer({this.interleaveBands = 128}) {
+    if (interleaveBands < 1 ||
+        interleaveBands > _depthBuckets ||
+        _depthBuckets % interleaveBands != 0) {
+      throw ArgumentError.value(
+        interleaveBands,
+        'interleaveBands',
+        'Must be in 1..$_depthBuckets and divide $_depthBuckets evenly',
+      );
+    }
+  }
+
   static const int _depthBuckets = 1024;
   static const double _minDepthSpan = 1e-4;
+
+  /// Number of depth bands used to interleave body and solid equipment runs.
+  final int interleaveBands;
+
+  static final Float64List _srgbToLinearLut = _buildSrgbToLinearLut();
+  static final Uint8List _linearToSrgbLut = _buildLinearToSrgbLut();
+
+  /// Converts an 8-bit sRGB channel `[0..255]` to linear light via precomputed LUT.
+  @internal
+  static double srgbByteToLinear(int channel) =>
+      _srgbToLinearLut[channel.clamp(0, 255)];
+
+  /// Converts a linear light channel in `[0.0, 1.0]` to an 8-bit sRGB byte via LUT.
+  @internal
+  static int linearToSrgbByte(double linear) {
+    if (!(linear > 0.0)) return 0;
+    if (linear >= 1.0) return 255;
+    return _linearToSrgbLut[(linear * 4095.0 + 0.5).toInt()];
+  }
 
   // Normalized light directions matching reference Shaders.kt
   static final Vector3 _lKey = Vector3(-2.5, 5, 3.5)..normalize();
@@ -109,6 +143,17 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
   Uint16List _solidTriBuckets = Uint16List(0);
   Uint16List _solidSortedIdx = Uint16List(0);
 
+  // Reusable per-run vertex compaction scratch buffers and stamp/remap tables.
+  Float32List _compactXY = Float32List(0);
+  Float32List _compactUV = Float32List(0);
+  Int32List _compactColors = Int32List(0);
+  Uint16List _compactIdx = Uint16List(0);
+  Int32List _bodyCompactStamp = Int32List(0);
+  Int32List _bodyCompactRemap = Int32List(0);
+  Int32List _solidCompactStamp = Int32List(0);
+  Int32List _solidCompactRemap = Int32List(0);
+  int _compactStamp = 0;
+
   ui.Image? _cachedShaderImage;
   ui.ImageShader? _cachedShader;
 
@@ -143,37 +188,66 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     final hasSkinImage = scene.skinImage != null;
     final skinBlend = hasSkinImage ? BlendMode.modulate : BlendMode.dst;
     final skinUv = hasSkinImage ? _bodyUV : null;
+    final drawnVerts = scene.skin.rig.drawnVertexCount;
+
+    if (_bodyCompactStamp.length < drawnVerts) {
+      _bodyCompactStamp = Int32List(drawnVerts);
+      _bodyCompactRemap = Int32List(drawnVerts);
+    }
+    if (_solidCompactStamp.length < _solidVertCount) {
+      _solidCompactStamp = Int32List(_solidVertCount);
+      _solidCompactRemap = Int32List(_solidVertCount);
+    }
 
     for (var r = 0; r < _drawRunCount; r++) {
       final base = r * 3;
       final isBody = _drawRuns[base] != 0;
       final start = _drawRuns[base + 1] * 3;
       final end = _drawRuns[base + 2] * 3;
-      if (isBody) {
-        final verts = ui.Vertices.raw(
-          ui.VertexMode.triangles,
-          _bodyXY,
-          textureCoordinates: skinUv,
-          colors: _bodyColors,
-          indices: Uint16List.sublistView(_bodySortedIdx, start, end),
+      final idxCount = end - start;
+      if (idxCount <= 0) continue;
+
+      final outVerts = isBody
+          ? _compactRun(
+              srcIdx: _bodySortedIdx,
+              start: start,
+              idxCount: idxCount,
+              srcXY: _bodyXY,
+              srcColors: _bodyColors,
+              srcUV: skinUv,
+              srcVertCount: drawnVerts,
+              stampTable: _bodyCompactStamp,
+              remapTable: _bodyCompactRemap,
+            )
+          : _compactRun(
+              srcIdx: _solidSortedIdx,
+              start: start,
+              idxCount: idxCount,
+              srcXY: _solidXY,
+              srcColors: _solidColors,
+              srcUV: null,
+              srcVertCount: _solidVertCount,
+              stampTable: _solidCompactStamp,
+              remapTable: _solidCompactRemap,
+            );
+
+      final verts = ui.Vertices.raw(
+        ui.VertexMode.triangles,
+        Float32List.sublistView(_compactXY, 0, outVerts * 2),
+        textureCoordinates: isBody && hasSkinImage
+            ? Float32List.sublistView(_compactUV, 0, outVerts * 2)
+            : null,
+        colors: Int32List.sublistView(_compactColors, 0, outVerts),
+        indices: Uint16List.sublistView(_compactIdx, 0, idxCount),
+      );
+      try {
+        canvas.drawVertices(
+          verts,
+          isBody ? skinBlend : BlendMode.dst,
+          isBody ? skinPaint : solidPaint,
         );
-        try {
-          canvas.drawVertices(verts, skinBlend, skinPaint);
-        } finally {
-          verts.dispose();
-        }
-      } else {
-        final verts = ui.Vertices.raw(
-          ui.VertexMode.triangles,
-          _solidXY,
-          colors: _solidColors,
-          indices: Uint16List.sublistView(_solidSortedIdx, start, end),
-        );
-        try {
-          canvas.drawVertices(verts, BlendMode.dst, solidPaint);
-        } finally {
-          verts.dispose();
-        }
+      } finally {
+        verts.dispose();
       }
     }
 
@@ -304,46 +378,111 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     _buildDrawRuns(hasSolids: solidTriCount > 0);
   }
 
+  int _compactRun({
+    required Uint16List srcIdx,
+    required int start,
+    required int idxCount,
+    required Float32List srcXY,
+    required Int32List srcColors,
+    required Float32List? srcUV,
+    required int srcVertCount,
+    required Int32List stampTable,
+    required Int32List remapTable,
+  }) {
+    if (_compactIdx.length < idxCount) {
+      _compactIdx = Uint16List(idxCount);
+    }
+    final maxVerts = math.min(idxCount, srcVertCount);
+    if (_compactXY.length < maxVerts * 2) {
+      _compactXY = Float32List(maxVerts * 2);
+    }
+    if (_compactColors.length < maxVerts) {
+      _compactColors = Int32List(maxVerts);
+    }
+    if (srcUV != null && _compactUV.length < maxVerts * 2) {
+      _compactUV = Float32List(maxVerts * 2);
+    }
+
+    if (_compactStamp >= 0x7FFFFFFF) {
+      // Clear both stamp tables together since _compactStamp is shared across layers.
+      _bodyCompactStamp.fillRange(0, _bodyCompactStamp.length, 0);
+      _solidCompactStamp.fillRange(0, _solidCompactStamp.length, 0);
+      _compactStamp = 0;
+    }
+    final stamp = ++_compactStamp;
+
+    final compactXY = _compactXY;
+    final compactUV = _compactUV;
+    final compactColors = _compactColors;
+    final compactIdx = _compactIdx;
+
+    var outVerts = 0;
+    for (var i = 0; i < idxCount; i++) {
+      final v = srcIdx[start + i];
+      int mapped;
+      if (stampTable[v] == stamp) {
+        mapped = remapTable[v];
+      } else {
+        stampTable[v] = stamp;
+        mapped = outVerts++;
+        remapTable[v] = mapped;
+        final m2 = mapped * 2;
+        final v2 = v * 2;
+        compactXY[m2] = srcXY[v2];
+        compactXY[m2 + 1] = srcXY[v2 + 1];
+        compactColors[mapped] = srcColors[v];
+        if (srcUV != null) {
+          compactUV[m2] = srcUV[v2];
+          compactUV[m2 + 1] = srcUV[v2 + 1];
+        }
+      }
+      compactIdx[i] = mapped;
+    }
+    return outVerts;
+  }
+
   void _buildDrawRuns({required bool hasSolids}) {
     var runCount = 0;
     var hasRun = false;
     var runIsBody = false;
     var runStart = 0;
     var runEnd = 0;
+    final bandSize = _depthBuckets ~/ interleaveBands;
 
-    for (var b = _depthBuckets - 1; b >= 0; b--) {
-      final bodyCount = _bodyBucketCounts[b];
-      if (bodyCount > 0) {
-        final start = _bodyBucketOffsets[b];
-        final end = start + bodyCount;
+    for (var band = interleaveBands - 1; band >= 0; band--) {
+      final bEnd = band * bandSize;
+      final bStart = bEnd + bandSize - 1;
+
+      final bodyStart = _bodyBucketOffsets[bStart];
+      final bodyEnd = _bodyBucketOffsets[bEnd] + _bodyBucketCounts[bEnd];
+      if (bodyEnd > bodyStart) {
         if (hasRun && runIsBody) {
-          runEnd = end;
+          runEnd = bodyEnd;
         } else {
           if (hasRun) {
             runCount = _writeRun(runCount, runIsBody, runStart, runEnd);
           }
           hasRun = true;
           runIsBody = true;
-          runStart = start;
-          runEnd = end;
+          runStart = bodyStart;
+          runEnd = bodyEnd;
         }
       }
 
       if (hasSolids) {
-        final solidCount = _solidBucketCounts[b];
-        if (solidCount > 0) {
-          final start = _solidBucketOffsets[b];
-          final end = start + solidCount;
+        final solidStart = _solidBucketOffsets[bStart];
+        final solidEnd = _solidBucketOffsets[bEnd] + _solidBucketCounts[bEnd];
+        if (solidEnd > solidStart) {
           if (hasRun && !runIsBody) {
-            runEnd = end;
+            runEnd = solidEnd;
           } else {
             if (hasRun) {
               runCount = _writeRun(runCount, runIsBody, runStart, runEnd);
             }
             hasRun = true;
             runIsBody = false;
-            runStart = start;
-            runEnd = end;
+            runStart = solidStart;
+            runEnd = solidEnd;
           }
         }
       }
@@ -521,19 +660,19 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
           (skin.clip.header.colors.isNotEmpty
               ? (0xFF000000 | skin.clip.header.colors[0])
               : 0xFFBDC6C7);
-      baseR = _srgbToLinear(((baseHex >> 16) & 0xFF) / 255.0);
-      baseG = _srgbToLinear(((baseHex >> 8) & 0xFF) / 255.0);
-      baseB = _srgbToLinear((baseHex & 0xFF) / 255.0);
+      baseR = _srgbToLinearLut[(baseHex >> 16) & 0xFF];
+      baseG = _srgbToLinearLut[(baseHex >> 8) & 0xFF];
+      baseB = _srgbToLinearLut[baseHex & 0xFF];
 
       final accentArgb = scene.accent.toARGB32();
-      accR = _srgbToLinear(((accentArgb >> 16) & 0xFF) / 255.0);
-      accG = _srgbToLinear(((accentArgb >> 8) & 0xFF) / 255.0);
-      accB = _srgbToLinear((accentArgb & 0xFF) / 255.0);
+      accR = _srgbToLinearLut[(accentArgb >> 16) & 0xFF];
+      accG = _srgbToLinearLut[(accentArgb >> 8) & 0xFF];
+      accB = _srgbToLinearLut[accentArgb & 0xFF];
 
       final rimArgb = scene.theme.rimLight.toARGB32();
-      rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
-      rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
-      rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
+      rimR = _srgbToLinearLut[(rimArgb >> 16) & 0xFF] * 1.7;
+      rimG = _srgbToLinearLut[(rimArgb >> 8) & 0xFF] * 1.7;
+      rimB = _srgbToLinearLut[rimArgb & 0xFF] * 1.7;
 
       final eye = scene.camera.eye;
       eyeX = eye.x;
@@ -711,9 +850,9 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
     var eyeZ = 0.0;
     if (computeLighting) {
       final rimArgb = scene.theme.rimLight.toARGB32();
-      rimR = _srgbToLinear(((rimArgb >> 16) & 0xFF) / 255.0) * 1.7;
-      rimG = _srgbToLinear(((rimArgb >> 8) & 0xFF) / 255.0) * 1.7;
-      rimB = _srgbToLinear((rimArgb & 0xFF) / 255.0) * 1.7;
+      rimR = _srgbToLinearLut[(rimArgb >> 16) & 0xFF] * 1.7;
+      rimG = _srgbToLinearLut[(rimArgb >> 8) & 0xFF] * 1.7;
+      rimB = _srgbToLinearLut[rimArgb & 0xFF] * 1.7;
 
       final eye = scene.camera.eye;
       eyeX = eye.x;
@@ -822,9 +961,9 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
           }
 
           final hex = vertColor[v];
-          final cr = _srgbToLinear(((hex >> 16) & 0xFF) / 255.0);
-          final cg = _srgbToLinear(((hex >> 8) & 0xFF) / 255.0);
-          final cb = _srgbToLinear((hex & 0xFF) / 255.0);
+          final cr = _srgbToLinearLut[(hex >> 16) & 0xFF];
+          final cg = _srgbToLinearLut[(hex >> 8) & 0xFF];
+          final cb = _srgbToLinearLut[hex & 0xFF];
 
           _solidColors[gv] = _shadeVertex(
             wx,
@@ -1024,16 +1163,32 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
       b += cb * f;
     }
 
-    final ir = (_linearToSrgb(r.clamp(0.0, 1.0)) * 255.0).round().clamp(0, 255);
-    final ig = (_linearToSrgb(g.clamp(0.0, 1.0)) * 255.0).round().clamp(0, 255);
-    final ib = (_linearToSrgb(b.clamp(0.0, 1.0)) * 255.0).round().clamp(0, 255);
+    final ir = linearToSrgbByte(r);
+    final ig = linearToSrgbByte(g);
+    final ib = linearToSrgbByte(b);
     return 0xFF000000 | (ir << 16) | (ig << 8) | ib;
   }
 
-  static double _srgbToLinear(double c) =>
-      c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+  static Float64List _buildSrgbToLinearLut() {
+    final lut = Float64List(256);
+    for (var i = 0; i < 256; i++) {
+      final c = i / 255.0;
+      lut[i] = c <= 0.04045
+          ? c / 12.92
+          : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+    }
+    return lut;
+  }
 
-  static double _linearToSrgb(double c) => c <= 0.0031308
-      ? c * 12.92
-      : 1.055 * math.pow(c, 1.0 / 2.4).toDouble() - 0.055;
+  static Uint8List _buildLinearToSrgbLut() {
+    final lut = Uint8List(4096);
+    for (var i = 0; i < 4096; i++) {
+      final c = i / 4095.0;
+      final srgb = c <= 0.0031308
+          ? c * 12.92
+          : 1.055 * math.pow(c, 1.0 / 2.4).toDouble() - 0.055;
+      lut[i] = (srgb * 255.0).round().clamp(0, 255);
+    }
+    return lut;
+  }
 }
