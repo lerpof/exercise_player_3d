@@ -11,6 +11,7 @@ import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
 import 'package:exercise_player_3d/src/rendering/canvas_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
+import 'package:exercise_player_3d/src/rendering/scene_pose_helper.dart';
 import 'package:exercise_player_3d/src/rendering/skin_image_cache.dart';
 import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
@@ -548,18 +549,10 @@ class ContactSheetRenderer {
       }
     }
 
-    final muscleCount = (skin.clip.header.counts.length - 1).clamp(0, 64);
-    final opacity = <double>[
-      for (var i = 0; i < muscleCount; i++)
-        if (exercise != null && i < exercise.muscles.length)
-          exercise.muscles[i].share
-        else
-          1.0,
-    ];
     return (
-      paintWeights: PaintSolver.paintMuscles(
+      paintWeights: ScenePoseHelper.computeMusclePaintWeights(
         skin,
-        opacity,
+        exercise: exercise,
       ),
       isMistakeHighlight: false,
     );

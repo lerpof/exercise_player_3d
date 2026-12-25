@@ -13,6 +13,7 @@ import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_theme.dart';
 import 'package:exercise_player_3d/src/rendering/hit_tester.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
+import 'package:exercise_player_3d/src/rendering/scene_pose_helper.dart';
 import 'package:exercise_player_3d/src/rendering/skin_image_cache.dart';
 import 'package:exercise_player_3d/src/widgets/exercise_player_controller.dart';
 import 'package:flutter/gestures.dart';
@@ -348,18 +349,10 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
     }
 
     _isMistakeHighlight = false;
-    final muscleCount = (skin.clip.header.counts.length - 1).clamp(0, 64);
-    final opacity = <double>[
-      for (var i = 0; i < muscleCount; i++)
-        if (widget.exercise != null && i < widget.exercise!.muscles.length)
-          widget.exercise!.muscles[i].share
-        else
-          1.0,
-    ];
-    _paintWeights = PaintSolver.paintMuscles(
+    _paintWeights = ScenePoseHelper.computeMusclePaintWeights(
       skin,
-      opacity,
-      selected: _effectiveMuscle,
+      exercise: widget.exercise,
+      selectedMuscle: _effectiveMuscle,
     );
   }
 
