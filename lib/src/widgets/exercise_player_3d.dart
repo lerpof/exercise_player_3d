@@ -13,6 +13,7 @@ import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_theme.dart';
 import 'package:exercise_player_3d/src/rendering/hit_tester.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
+import 'package:exercise_player_3d/src/rendering/skin_image_cache.dart';
 import 'package:exercise_player_3d/src/widgets/exercise_player_controller.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
@@ -270,18 +271,7 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
       );
       if (!mounted || gen != _loadGeneration) return;
 
-      ui.Image? decodedSkin;
-      if (assets.skinBytes.isNotEmpty) {
-        try {
-          final codec = await ui.instantiateImageCodec(assets.skinBytes);
-          final frameInfo = await codec.getNextFrame();
-          decodedSkin = frameInfo.image;
-          codec.dispose();
-        } on Object {
-          // Allow rendering without skin texture if bytes are synthetic/unrecognized.
-          decodedSkin = null;
-        }
-      }
+      final decodedSkin = await SkinImageCache.shared.acquire(assets.skinBytes);
       if (!mounted || gen != _loadGeneration) {
         decodedSkin?.dispose();
         return;

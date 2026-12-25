@@ -11,6 +11,7 @@ import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
 import 'package:exercise_player_3d/src/rendering/canvas_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
+import 'package:exercise_player_3d/src/rendering/skin_image_cache.dart';
 import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
 
@@ -153,7 +154,7 @@ class ContactSheetRenderer {
     ui.Image? overlayImage;
 
     try {
-      skinImage = await _decodeSkinImage(assets.skinBytes);
+      skinImage = await SkinImageCache.shared.acquire(assets.skinBytes);
       overlayImage =
           hasHighlight ? await _decodeMaskOverlay(occlusionOverlay) : null;
       final weights = <String, double>{mode: 1.0};
@@ -509,22 +510,6 @@ class ContactSheetRenderer {
       completer.complete,
     );
     return completer.future;
-  }
-
-  static Future<ui.Image?> _decodeSkinImage(Uint8List skinBytes) async {
-    if (skinBytes.isEmpty) return null;
-    try {
-      final codec = await ui.instantiateImageCodec(skinBytes);
-      try {
-        final frameInfo = await codec.getNextFrame();
-        return frameInfo.image;
-      } finally {
-        codec.dispose();
-      }
-    } on Object {
-      // Allow rendering without skin texture if bytes are synthetic/unrecognized.
-      return null;
-    }
   }
 
   static ExerciseMistake? _findMistake(Exercise? exercise, String mode) {

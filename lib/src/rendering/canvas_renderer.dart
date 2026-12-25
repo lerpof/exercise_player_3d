@@ -157,6 +157,18 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
   ui.Image? _cachedShaderImage;
   ui.ImageShader? _cachedShader;
 
+  /// Active cached skin [ui.ImageShader], exposed for disposal testing.
+  @visibleForTesting
+  ui.ImageShader? get debugCachedShader => _cachedShader;
+
+  @override
+  void dispose() {
+    _cachedShader?.dispose();
+    _cachedShader = null;
+    _cachedShaderImage = null;
+    super.dispose();
+  }
+
   @override
   void render(Canvas canvas, Size size, RenderSceneData scene) {
     if (size.width <= 0 || size.height <= 0) return;
@@ -1052,8 +1064,14 @@ class CanvasExerciseRenderer extends ExerciseRenderer {
   }
 
   Paint _buildSkinPaint(ui.Image? image) {
-    if (image == null) return Paint();
+    if (image == null) {
+      _cachedShader?.dispose();
+      _cachedShader = null;
+      _cachedShaderImage = null;
+      return Paint();
+    }
     if (!identical(_cachedShaderImage, image)) {
+      _cachedShader?.dispose();
       _cachedShaderImage = image;
       _cachedShader = ui.ImageShader(
         image,
