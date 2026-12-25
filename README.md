@@ -9,6 +9,12 @@ An open-source, **pure Dart/Flutter** 3D animated exercise player package (no na
 
 Works across **iOS, Android, macOS, Windows, Linux, and Web**.
 
+![3D exercise player animated demo](doc/screenshots/demo.gif)
+
+| Desktop Example (Soft Blue) | Muscle Isolation (Slate Dark) |
+| :---: | :---: |
+| ![Desktop example app with 3D barbell bench press and live exercise thumbnails](doc/screenshots/example-desktop.png) | ![Example app with dumbbell curl and biceps muscle isolation in Slate Dark theme](doc/screenshots/example-showcase.png) |
+
 ## Features
 
 - **Pure Dart `TTF1` format & data layer:**
@@ -101,7 +107,8 @@ try {
 
 ### Example App (Remote & Local Modes)
 
-The [`example/`](example/lib/main.dart) app includes an in-app **Remote / Local** switcher:
+The [`example/`](example/lib/main.dart) app includes live 3D preview thumbnails and an in-app **Remote / Local** switcher:
+- **Live 3D Preview Thumbnails** render lazily in the desktop `ExerciseBrowser` and compact mobile selector via `ExerciseThumbnailRenderer`, backed by a bounded in-memory LRU cache (`ExerciseThumbnailCache`).
 - **Remote** streams from the companion dataset repo ([`lerpof/exercise_player_3d_data`](https://github.com/lerpof/exercise_player_3d_data)), or a custom `--dart-define=EXERCISE_BASE_URL=...` (plus optional `--dart-define=EXERCISE_CACHE_DIR=...`).
 - **Local** loads a bundled 3-exercise subset via `AssetExerciseDataSource` (`barbell-bench-press`, `push-up`, `dumbbell-curl`), or reads a local directory via `FileExerciseDataSource` when passed `--dart-define=EXERCISE_DATA_DIR=/path/to/data` on non-web platforms.
 

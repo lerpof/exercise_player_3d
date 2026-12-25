@@ -16,6 +16,9 @@ import 'src/exercise_browser.dart';
 // Relative import keeps example importable from both example/ and root test/.
 // ignore: always_use_package_imports
 import 'src/exercise_filter.dart';
+// Relative import keeps example importable from both example/ and root test/.
+// ignore: always_use_package_imports
+import 'src/exercise_thumbnail.dart';
 
 /// Default remote CDN base URL serving the MIT-licensed TTF1 exercise dataset.
 ///
@@ -114,6 +117,7 @@ class _ExercisePlayerDemoPage extends StatefulWidget {
 class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   late ExampleDataMode _mode;
   late ExerciseDataSource _dataSource;
+  late ExerciseThumbnailCache _thumbnailCache;
   late final ExercisePlayerController _controller;
   final ValueNotifier<ExerciseFilter> _filterNotifier =
       ValueNotifier<ExerciseFilter>(const ExerciseFilter());
@@ -131,6 +135,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     super.initState();
     _mode = widget.initialMode;
     _dataSource = widget.dataSourceFactory(_mode);
+    _thumbnailCache = ExerciseThumbnailCache(dataSource: _dataSource);
     _controller = ExercisePlayerController();
     unawaited(_loadCatalog());
   }
@@ -139,6 +144,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   void dispose() {
     _filterNotifier.dispose();
     _controller.dispose();
+    _thumbnailCache.dispose();
     _dataSource.dispose();
     super.dispose();
   }
@@ -146,7 +152,9 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   void _switchMode(ExampleDataMode nextMode) {
     if (nextMode == _mode) return;
     final previousSource = _dataSource;
+    final previousCache = _thumbnailCache;
     final nextSource = widget.dataSourceFactory(nextMode);
+    final nextCache = ExerciseThumbnailCache(dataSource: nextSource);
     _controller
       ..setMistake(null)
       ..selectMuscle(0);
@@ -154,11 +162,13 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     setState(() {
       _mode = nextMode;
       _dataSource = nextSource;
+      _thumbnailCache = nextCache;
       _catalog = const [];
       _selectedExercise = null;
       _catalogError = null;
       _catalogLoading = true;
     });
+    previousCache.dispose();
     previousSource.dispose();
     unawaited(_loadCatalog());
   }
@@ -190,6 +200,9 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
                 filter: filter,
                 onFilterChanged: (next) => _filterNotifier.value = next,
                 selectedExercise: _selectedExercise,
+                thumbnailCache: _thumbnailCache,
+                sex: _sex,
+                theme: _theme,
                 onSelectExercise: (value) {
                   _selectExercise(value);
                   Navigator.of(sheetContext).pop();
@@ -378,6 +391,9 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
                                       onFilterChanged: (next) =>
                                           _filterNotifier.value = next,
                                       selectedExercise: exercise,
+                                      thumbnailCache: _thumbnailCache,
+                                      sex: _sex,
+                                      theme: _theme,
                                       onSelectExercise: _selectExercise,
                                     ),
                                   ),
@@ -399,6 +415,9 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
                                   builder: (context, filter, _) =>
                                       _CompactExerciseSelector(
                                     exercise: exercise,
+                                    thumbnailCache: _thumbnailCache,
+                                    sex: _sex,
+                                    theme: _theme,
                                     activeFilterCount: filter.activeFilterCount,
                                     onTap: () => _openExerciseSheet(context),
                                   ),
@@ -419,11 +438,17 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
 class _CompactExerciseSelector extends StatelessWidget {
   const _CompactExerciseSelector({
     required this.exercise,
+    required this.thumbnailCache,
+    required this.sex,
+    required this.theme,
     required this.activeFilterCount,
     required this.onTap,
   });
 
   final Exercise exercise;
+  final ExerciseThumbnailCache thumbnailCache;
+  final ExerciseSex sex;
+  final ExerciseTheme theme;
   final int activeFilterCount;
   final VoidCallback onTap;
 
@@ -449,8 +474,14 @@ class _CompactExerciseSelector extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.search, size: 18),
-            const SizedBox(width: 8),
+            ExerciseThumbnailPreview(
+              cache: thumbnailCache,
+              exercise: exercise,
+              sex: sex,
+              theme: theme,
+              size: 32,
+            ),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
                 exercise.name,

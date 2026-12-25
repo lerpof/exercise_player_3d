@@ -10,6 +10,12 @@ import 'package:flutter_test/flutter_test.dart';
 // Import the example app entrypoint directly to exercise its dual-mode switcher.
 // ignore: avoid_relative_lib_imports
 import '../../example/lib/main.dart';
+// Import example browser widget to scope bottom sheet assertions.
+// ignore: avoid_relative_lib_imports
+import '../../example/lib/src/exercise_browser.dart';
+// Import example thumbnail widget directly to verify preview rendering & disposal.
+// ignore: avoid_relative_lib_imports
+import '../../example/lib/src/exercise_thumbnail.dart';
 import '../test_helpers.dart';
 
 class _SpyDataSource extends MemoryExerciseDataSource {
@@ -473,6 +479,178 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('Showing 2 of 2'), findsOneWidget);
+      },
+    );
+  });
+
+  group('ExercisePlayerExampleApp thumbnail previews', () {
+    Future<void> settleThumbnails(
+      WidgetTester tester, {
+      required int expectedImages,
+      Finder? within,
+    }) async {
+      final imageFinder = within == null
+          ? find.byType(Image)
+          : find.descendant(of: within, matching: find.byType(Image));
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (imageFinder.evaluate().length < expectedImages &&
+          DateTime.now().isBefore(deadline)) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      await tester.pump();
+    }
+
+    testWidgets(
+      'wide viewport renders 48x48 previews, survives filtering, and disposes cache across mode switches',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final remoteCatalog = [
+          makeExercise('barbell-bench-press', 'Barbell Bench Press'),
+          makeExercise('dumbbell-curl', 'Dumbbell Curl'),
+        ];
+        final localCatalog = [
+          makeExercise('push-up', 'Push Up'),
+        ];
+
+        await tester.pumpWidget(
+          ExercisePlayerExampleApp(
+            dataSourceFactory: (mode) => createSpySource(
+              mode == ExampleDataMode.remote ? remoteCatalog : localCatalog,
+            ),
+          ),
+        );
+        await settleFrames(tester);
+        await settleThumbnails(tester, expectedImages: 2);
+
+        final widePreviews = tester
+            .widgetList<ExerciseThumbnailPreview>(
+              find.byType(ExerciseThumbnailPreview),
+            )
+            .toList();
+        expect(widePreviews, hasLength(2));
+        expect(widePreviews.every((p) => p.size == 48), isTrue);
+        final remoteCache = widePreviews.first.cache;
+        expect(remoteCache.isDisposed, isFalse);
+        expect(find.byType(Image), findsNWidgets(2));
+
+        // Thumbnails survive filtering (narrowing and clearing search).
+        await tester.enterText(find.byType(TextField), 'curl');
+        await tester.pump();
+        expect(find.byType(ExerciseThumbnailPreview), findsOneWidget);
+        expect(find.byType(Image), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Clear search'));
+        await tester.pump();
+        expect(find.byType(ExerciseThumbnailPreview), findsNWidgets(2));
+        expect(find.byType(Image), findsNWidgets(2));
+
+        // Switch to Local: previous cache is disposed, new cache is active.
+        await tester.tap(find.text('Local'));
+        await settleFrames(tester);
+        await settleThumbnails(tester, expectedImages: 1);
+
+        expect(remoteCache.isDisposed, isTrue);
+        final localPreviews = tester
+            .widgetList<ExerciseThumbnailPreview>(
+              find.byType(ExerciseThumbnailPreview),
+            )
+            .toList();
+        expect(localPreviews, hasLength(1));
+        final localCache = localPreviews.first.cache;
+        expect(localCache, isNot(same(remoteCache)));
+        expect(localCache.isDisposed, isFalse);
+        expect(find.byType(Image), findsOneWidget);
+
+        // Switch back to Remote: Local cache is disposed and Remote thumbnails render.
+        await tester.tap(find.text('Remote'));
+        await settleFrames(tester);
+        await settleThumbnails(tester, expectedImages: 2);
+
+        expect(localCache.isDisposed, isTrue);
+        final remoteAgainPreviews = tester
+            .widgetList<ExerciseThumbnailPreview>(
+              find.byType(ExerciseThumbnailPreview),
+            )
+            .toList();
+        expect(remoteAgainPreviews, hasLength(2));
+        expect(remoteAgainPreviews.first.cache, isNot(same(localCache)));
+        expect(remoteAgainPreviews.first.cache.isDisposed, isFalse);
+        expect(find.byType(Image), findsNWidgets(2));
+      },
+    );
+
+    testWidgets(
+      'narrow viewport renders 32x32 compact selector preview and 48x48 bottom sheet previews',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final catalog = [
+          makeExercise('barbell-bench-press', 'Barbell Bench Press'),
+          makeExercise('dumbbell-curl', 'Dumbbell Curl'),
+        ];
+
+        await tester.pumpWidget(
+          ExercisePlayerExampleApp(
+            dataSourceFactory: (_) => createSpySource(catalog),
+          ),
+        );
+        await settleFrames(tester);
+        await settleThumbnails(
+          tester,
+          expectedImages: 1,
+          within: find.byKey(const Key('exercise_selector_bar')),
+        );
+
+        final compactPreview = tester.widget<ExerciseThumbnailPreview>(
+          find.descendant(
+            of: find.byKey(const Key('exercise_selector_bar')),
+            matching: find.byType(ExerciseThumbnailPreview),
+          ),
+        );
+        expect(compactPreview.size, 32);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('exercise_selector_bar')),
+            matching: find.byType(Image),
+          ),
+          findsOneWidget,
+        );
+
+        // Open bottom sheet and verify 48x48 previews render for catalog rows.
+        await tester.tap(find.byKey(const Key('exercise_selector_bar')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await settleThumbnails(
+          tester,
+          expectedImages: 2,
+          within: find.byType(ExerciseBrowser),
+        );
+
+        final sheetPreviews = tester
+            .widgetList<ExerciseThumbnailPreview>(
+              find.descendant(
+                of: find.byType(ExerciseBrowser),
+                matching: find.byType(ExerciseThumbnailPreview),
+              ),
+            )
+            .toList();
+        expect(sheetPreviews, hasLength(2));
+        expect(sheetPreviews.every((p) => p.size == 48), isTrue);
+        expect(
+          find.descendant(
+            of: find.byType(ExerciseBrowser),
+            matching: find.byType(Image),
+          ),
+          findsNWidgets(2),
+        );
       },
     );
   });
