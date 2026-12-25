@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 // Relative import keeps example importable from both example/ and root test/.
 // ignore: always_use_package_imports
 import 'exercise_filter.dart';
+// Relative import keeps example importable from both example/ and root test/.
+// ignore: always_use_package_imports
+import 'exercise_thumbnail.dart';
 
 /// Searchable, filterable browser for selecting an [Exercise] from a catalog.
 class ExerciseBrowser extends StatefulWidget {
@@ -16,6 +19,9 @@ class ExerciseBrowser extends StatefulWidget {
     required this.onFilterChanged,
     required this.selectedExercise,
     required this.onSelectExercise,
+    required this.thumbnailCache,
+    required this.sex,
+    required this.theme,
     super.key,
   });
 
@@ -33,6 +39,15 @@ class ExerciseBrowser extends StatefulWidget {
 
   /// Called when the user taps an exercise row.
   final ValueChanged<Exercise> onSelectExercise;
+
+  /// Shared cache for lazy 3D exercise thumbnail previews.
+  final ExerciseThumbnailCache thumbnailCache;
+
+  /// Active body model sex for thumbnail previews.
+  final ExerciseSex sex;
+
+  /// Active visual theme for thumbnail previews.
+  final ExerciseTheme theme;
 
   @override
   State<ExerciseBrowser> createState() => _ExerciseBrowserState();
@@ -240,6 +255,9 @@ class _ExerciseBrowserState extends State<ExerciseBrowser> {
                     return _ExerciseTile(
                       exercise: exercise,
                       selected: isSelected,
+                      thumbnailCache: widget.thumbnailCache,
+                      sex: widget.sex,
+                      theme: widget.theme,
                       onTap: () => widget.onSelectExercise(exercise),
                     );
                   },
@@ -254,11 +272,17 @@ class _ExerciseTile extends StatelessWidget {
   const _ExerciseTile({
     required this.exercise,
     required this.selected,
+    required this.thumbnailCache,
+    required this.sex,
+    required this.theme,
     required this.onTap,
   });
 
   final Exercise exercise;
   final bool selected;
+  final ExerciseThumbnailCache thumbnailCache;
+  final ExerciseSex sex;
+  final ExerciseTheme theme;
   final VoidCallback onTap;
 
   @override
@@ -282,6 +306,13 @@ class _ExerciseTile extends StatelessWidget {
     return ListTile(
       dense: true,
       selected: selected,
+      leading: ExerciseThumbnailPreview(
+        cache: thumbnailCache,
+        exercise: exercise,
+        sex: sex,
+        theme: theme,
+        size: 48,
+      ),
       title: Text(
         exercise.name,
         maxLines: 1,
