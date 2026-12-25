@@ -258,11 +258,13 @@ void main() {
     test('deduplicates concurrent loads and aborts safely on dispose',
         () async {
       final ex = makeExercise('bench-press', 'Bench Press');
+      final loadStarted = Completer<void>();
       final gate = Completer<void>();
       final loadDone = Completer<void>();
       final ds = buildSource(
         [ex],
         onLoadScene: (_, __, proceed) async {
+          loadStarted.complete();
           await gate.future;
           try {
             return await proceed();
@@ -289,13 +291,15 @@ void main() {
       );
       expect(identical(future1, future2), isTrue);
 
-      // Dispose while load is in-flight.
+      // Wait until loadScene is actively in-flight before disposing.
+      await loadStarted.future;
       cache.dispose();
       expect(cache.isDisposed, isTrue);
       expect(cache.length, 0);
 
       await expectLater(future1, throwsStateError);
       gate.complete();
+      await loadDone.future;
       await pumpEventQueue();
 
       expect(cache.length, 0);
@@ -411,7 +415,17 @@ void main() {
       tester,
     ) async {
       final ex = makeExercise('missing-clip', 'Missing Clip');
-      final ds = buildSource(const []);
+      final loadDone = Completer<void>();
+      final ds = buildSource(
+        const [],
+        onLoadScene: (_, __, proceed) async {
+          try {
+            return await proceed();
+          } finally {
+            if (!loadDone.isCompleted) loadDone.complete();
+          }
+        },
+      );
       final cache = ExerciseThumbnailCache(dataSource: ds);
       addTearDown(cache.dispose);
 
@@ -428,14 +442,10 @@ void main() {
         ),
       );
 
-      final deadline = DateTime.now().add(const Duration(seconds: 2));
-      while (find.byIcon(Icons.fitness_center).evaluate().isEmpty &&
-          DateTime.now().isBefore(deadline)) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-      }
+      await tester.runAsync(() async {
+        await loadDone.future;
+        await pumpEventQueue();
+      });
       await tester.pump();
 
       expect(find.byIcon(Icons.fitness_center), findsOneWidget);
