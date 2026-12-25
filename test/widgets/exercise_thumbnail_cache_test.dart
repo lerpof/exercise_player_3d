@@ -259,11 +259,16 @@ void main() {
         () async {
       final ex = makeExercise('bench-press', 'Bench Press');
       final gate = Completer<void>();
+      final loadDone = Completer<void>();
       final ds = buildSource(
         [ex],
         onLoadScene: (_, __, proceed) async {
           await gate.future;
-          return proceed();
+          try {
+            return await proceed();
+          } finally {
+            loadDone.complete();
+          }
         },
       );
       final cache = ExerciseThumbnailCache(dataSource: ds);
@@ -375,7 +380,13 @@ void main() {
           ),
         );
 
-        expect(find.byType(ExcludeSemantics), findsWidgets);
+        expect(
+          find.descendant(
+            of: find.byType(ExerciseThumbnailPreview),
+            matching: find.byType(ExcludeSemantics),
+          ),
+          findsOneWidget,
+        );
         expect(find.byType(Image), findsNothing);
         expect(find.byIcon(Icons.fitness_center), findsNothing);
 
@@ -417,9 +428,14 @@ void main() {
         ),
       );
 
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (find.byIcon(Icons.fitness_center).evaluate().isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
       await tester.pump();
 
       expect(find.byIcon(Icons.fitness_center), findsOneWidget);
@@ -520,11 +536,16 @@ void main() {
     ) async {
       final ex = makeExercise('ex-a', 'Exercise A');
       final gate = Completer<void>();
+      final loadDone = Completer<void>();
       final ds = buildSource(
         [ex],
         onLoadScene: (_, __, proceed) async {
           await gate.future;
-          return proceed();
+          try {
+            return await proceed();
+          } finally {
+            loadDone.complete();
+          }
         },
       );
       final cache = ExerciseThumbnailCache(dataSource: ds);
@@ -548,9 +569,10 @@ void main() {
       expect(find.byIcon(Icons.fitness_center), findsOneWidget);
 
       gate.complete();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
+      await tester.runAsync(() async {
+        await loadDone.future;
+        await pumpEventQueue();
+      });
       await tester.pump();
       expect(tester.takeException(), isNull);
     });

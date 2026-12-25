@@ -16,15 +16,19 @@ class ExerciseThumbnailCache {
   /// Throws an [ArgumentError] if [capacity] is less than or equal to `0`.
   ExerciseThumbnailCache({
     required ExerciseDataSource dataSource,
-    this.capacity = defaultCapacity,
+    int capacity = defaultCapacity,
     int maxConcurrent = 2,
-  }) : _renderer = ExerciseThumbnailRenderer(
+  })  : capacity = _validateCapacity(capacity),
+        _renderer = ExerciseThumbnailRenderer(
           dataSource: dataSource,
           maxConcurrent: maxConcurrent,
-        ) {
+        );
+
+  static int _validateCapacity(int capacity) {
     if (capacity <= 0) {
       throw ArgumentError.value(capacity, 'capacity', 'Must be greater than 0');
     }
+    return capacity;
   }
 
   /// Default maximum number of cached PNG thumbnails retained in memory.
@@ -47,6 +51,14 @@ class ExerciseThumbnailCache {
   /// Whether [dispose] has been called.
   bool get isDisposed => _disposed;
 
+  Uint8List? _lookup(_ThumbnailCacheKey key) {
+    final hit = _entries.remove(key);
+    if (hit != null) {
+      _entries[key] = hit;
+    }
+    return hit;
+  }
+
   /// Returns cached PNG bytes for the given key, promoting it to most-recently
   /// used, or `null` on a cache miss or after disposal.
   Uint8List? getCached({
@@ -57,18 +69,15 @@ class ExerciseThumbnailCache {
     required int pixelHeight,
   }) {
     if (_disposed) return null;
-    final key = _ThumbnailCacheKey(
-      exerciseId: exerciseId,
-      sex: sex,
-      theme: theme,
-      pixelWidth: pixelWidth,
-      pixelHeight: pixelHeight,
+    return _lookup(
+      _ThumbnailCacheKey(
+        exerciseId: exerciseId,
+        sex: sex,
+        theme: theme,
+        pixelWidth: pixelWidth,
+        pixelHeight: pixelHeight,
+      ),
     );
-    final hit = _entries.remove(key);
-    if (hit != null) {
-      _entries[key] = hit;
-    }
-    return hit;
   }
 
   /// Returns cached PNG bytes or renders and caches the thumbnail on a miss.
@@ -103,17 +112,6 @@ class ExerciseThumbnailCache {
       );
     }
 
-    final cached = getCached(
-      exerciseId: exercise.id,
-      sex: sex,
-      theme: theme,
-      pixelWidth: pixelWidth,
-      pixelHeight: pixelHeight,
-    );
-    if (cached != null) {
-      return Future<Uint8List>.value(cached);
-    }
-
     final key = _ThumbnailCacheKey(
       exerciseId: exercise.id,
       sex: sex,
@@ -121,6 +119,11 @@ class ExerciseThumbnailCache {
       pixelWidth: pixelWidth,
       pixelHeight: pixelHeight,
     );
+    final cached = _lookup(key);
+    if (cached != null) {
+      return Future<Uint8List>.value(cached);
+    }
+
     final existing = _inFlight[key];
     if (existing != null) {
       return existing;

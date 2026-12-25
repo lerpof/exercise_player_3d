@@ -10,6 +10,9 @@ import 'package:flutter_test/flutter_test.dart';
 // Import the example app entrypoint directly to exercise its dual-mode switcher.
 // ignore: avoid_relative_lib_imports
 import '../../example/lib/main.dart';
+// Import example browser widget to scope bottom sheet assertions.
+// ignore: avoid_relative_lib_imports
+import '../../example/lib/src/exercise_browser.dart';
 // Import example thumbnail widget directly to verify preview rendering & disposal.
 // ignore: avoid_relative_lib_imports
 import '../../example/lib/src/exercise_thumbnail.dart';
@@ -481,9 +484,16 @@ void main() {
   });
 
   group('ExercisePlayerExampleApp thumbnail previews', () {
-    Future<void> settleThumbnails(WidgetTester tester) async {
+    Future<void> settleThumbnails(
+      WidgetTester tester, {
+      required int expectedImages,
+      Finder? within,
+    }) async {
+      final imageFinder = within == null
+          ? find.byType(Image)
+          : find.descendant(of: within, matching: find.byType(Image));
       final deadline = DateTime.now().add(const Duration(seconds: 2));
-      while (find.byType(Image).evaluate().isEmpty &&
+      while (imageFinder.evaluate().length < expectedImages &&
           DateTime.now().isBefore(deadline)) {
         await tester.pump();
         await tester.runAsync(
@@ -494,7 +504,7 @@ void main() {
     }
 
     testWidgets(
-      'wide viewport renders 48x48 previews in ExerciseBrowser and disposes cache on mode switch',
+      'wide viewport renders 48x48 previews, survives filtering, and disposes cache across mode switches',
       (tester) async {
         tester.view.physicalSize = const Size(1200, 800);
         tester.view.devicePixelRatio = 1.0;
@@ -516,7 +526,7 @@ void main() {
           ),
         );
         await settleFrames(tester);
-        await settleThumbnails(tester);
+        await settleThumbnails(tester, expectedImages: 2);
 
         final widePreviews = tester
             .widgetList<ExerciseThumbnailPreview>(
@@ -529,10 +539,21 @@ void main() {
         expect(remoteCache.isDisposed, isFalse);
         expect(find.byType(Image), findsNWidgets(2));
 
+        // Thumbnails survive filtering (narrowing and clearing search).
+        await tester.enterText(find.byType(TextField), 'curl');
+        await tester.pump();
+        expect(find.byType(ExerciseThumbnailPreview), findsOneWidget);
+        expect(find.byType(Image), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Clear search'));
+        await tester.pump();
+        expect(find.byType(ExerciseThumbnailPreview), findsNWidgets(2));
+        expect(find.byType(Image), findsNWidgets(2));
+
         // Switch to Local: previous cache is disposed, new cache is active.
         await tester.tap(find.text('Local'));
         await settleFrames(tester);
-        await settleThumbnails(tester);
+        await settleThumbnails(tester, expectedImages: 1);
 
         expect(remoteCache.isDisposed, isTrue);
         final localPreviews = tester
@@ -541,9 +562,26 @@ void main() {
             )
             .toList();
         expect(localPreviews, hasLength(1));
-        expect(localPreviews.first.cache, isNot(same(remoteCache)));
-        expect(localPreviews.first.cache.isDisposed, isFalse);
+        final localCache = localPreviews.first.cache;
+        expect(localCache, isNot(same(remoteCache)));
+        expect(localCache.isDisposed, isFalse);
         expect(find.byType(Image), findsOneWidget);
+
+        // Switch back to Remote: Local cache is disposed and Remote thumbnails render.
+        await tester.tap(find.text('Remote'));
+        await settleFrames(tester);
+        await settleThumbnails(tester, expectedImages: 2);
+
+        expect(localCache.isDisposed, isTrue);
+        final remoteAgainPreviews = tester
+            .widgetList<ExerciseThumbnailPreview>(
+              find.byType(ExerciseThumbnailPreview),
+            )
+            .toList();
+        expect(remoteAgainPreviews, hasLength(2));
+        expect(remoteAgainPreviews.first.cache, isNot(same(localCache)));
+        expect(remoteAgainPreviews.first.cache.isDisposed, isFalse);
+        expect(find.byType(Image), findsNWidgets(2));
       },
     );
 
@@ -565,7 +603,11 @@ void main() {
           ),
         );
         await settleFrames(tester);
-        await settleThumbnails(tester);
+        await settleThumbnails(
+          tester,
+          expectedImages: 1,
+          within: find.byKey(const Key('exercise_selector_bar')),
+        );
 
         final compactPreview = tester.widget<ExerciseThumbnailPreview>(
           find.descendant(
@@ -586,15 +628,29 @@ void main() {
         await tester.tap(find.byKey(const Key('exercise_selector_bar')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        await settleThumbnails(tester);
+        await settleThumbnails(
+          tester,
+          expectedImages: 2,
+          within: find.byType(ExerciseBrowser),
+        );
 
         final sheetPreviews = tester
             .widgetList<ExerciseThumbnailPreview>(
-              find.byType(ExerciseThumbnailPreview),
+              find.descendant(
+                of: find.byType(ExerciseBrowser),
+                matching: find.byType(ExerciseThumbnailPreview),
+              ),
             )
-            .where((p) => p.size == 48)
             .toList();
         expect(sheetPreviews, hasLength(2));
+        expect(sheetPreviews.every((p) => p.size == 48), isTrue);
+        expect(
+          find.descendant(
+            of: find.byType(ExerciseBrowser),
+            matching: find.byType(Image),
+          ),
+          findsNWidgets(2),
+        );
       },
     );
   });

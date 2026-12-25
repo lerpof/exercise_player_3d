@@ -246,6 +246,8 @@ void main() {
           exercise: exercise,
         );
 
+        // Reuse SkinningEngine, SceneAssembler, and CanvasExerciseRenderer across
+        // frames instead of ExerciseThumbnailRenderer to avoid reloading the scene 20 times.
         final size = Size.square(_gifSize.toDouble());
         for (var i = 0; i < _gifFrames; i++) {
           final frame = (i * skin.frames) ~/ _gifFrames;
@@ -308,17 +310,12 @@ void main() {
           final idx = i.toString().padLeft(3, '0');
           final frameFile = File(p.join(tempDir.path, 'frame_$idx.png'));
           await frameFile.writeAsBytes(pngBytes, flush: true);
+        }
 
-          final sampleDir = Platform.environment['EXERCISE_DEMO_SAMPLE_DIR'];
-          if (sampleDir != null && sampleDir.isNotEmpty) {
-            if (i == 0) {
-              await File(p.join(sampleDir, 'demo_frame_sample_0.png'))
-                  .writeAsBytes(pngBytes, flush: true);
-            } else if (i == _gifFrames ~/ 2) {
-              await File(p.join(sampleDir, 'demo_frame_sample_mid.png'))
-                  .writeAsBytes(pngBytes, flush: true);
-            }
-          }
+        if (!Platform.isMacOS) {
+          throw UnsupportedError(
+            'demo.gif generation requires macOS ImageIO (swift).',
+          );
         }
 
         Directory(_screenshotsDir).createSync(recursive: true);
@@ -335,8 +332,8 @@ void main() {
           );
         }
       } finally {
-        skinImage?.dispose();
         renderer.dispose();
+        skinImage?.dispose();
         dataSource.dispose();
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);

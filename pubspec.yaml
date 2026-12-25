@@ -16,7 +16,7 @@ topics:
 screenshots:
   - description: Desktop example app showing 3D barbell bench press and exercise thumbnails.
     path: doc/screenshots/example-desktop.png
-  - description: Muscle isolation and dark slate theme in the 3D exercise player.
+  - description: Muscle isolation and Slate Dark theme in the 3D exercise player.
     path: doc/screenshots/example-showcase.png
   - description: Animated 3D exercise playback demo.
     path: doc/screenshots/demo.gif

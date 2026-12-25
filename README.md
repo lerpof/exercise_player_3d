@@ -11,9 +11,9 @@ Works across **iOS, Android, macOS, Windows, Linux, and Web**.
 
 ![3D exercise player animated demo](doc/screenshots/demo.gif)
 
-| Desktop Example (Soft Blue) | Muscle Isolation (Dark Slate) |
+| Desktop Example (Soft Blue) | Muscle Isolation (Slate Dark) |
 | :---: | :---: |
-| ![Desktop example app with 3D barbell bench press and live exercise thumbnails](doc/screenshots/example-desktop.png) | ![Example app with dumbbell curl and biceps muscle isolation in dark slate theme](doc/screenshots/example-showcase.png) |
+| ![Desktop example app with 3D barbell bench press and live exercise thumbnails](doc/screenshots/example-desktop.png) | ![Example app with dumbbell curl and biceps muscle isolation in Slate Dark theme](doc/screenshots/example-showcase.png) |
 
 ## Features
 
