@@ -1,3 +1,8 @@
+## 0.3.0
+
+* Example app lazy 3D exercise preview thumbnails in `ExerciseBrowser` and `_CompactExerciseSelector` powered by `ExerciseThumbnailRenderer` with a bounded in-memory LRU cache (`ExerciseThumbnailCache`).
+* README and `pub.dev` visual showcase screenshots and animated demo GIF.
+
 ## 0.2.0
 
 * Headless `ExerciseThumbnailRenderer` for offscreen static pose PNG thumbnail generation with bounded concurrency (`maxConcurrent`), in-flight deduplication, and safe `dispose()`.
