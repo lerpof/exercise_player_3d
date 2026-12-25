@@ -75,6 +75,30 @@ final dataSource = RemoteExerciseDataSource(
 );
 ```
 
+### Headless Exercise Thumbnail Rendering
+
+Render static pose PNG thumbnails offscreen without mounting widget trees:
+
+```dart
+final thumbnailRenderer = ExerciseThumbnailRenderer(
+  dataSource: dataSource,
+  maxConcurrent: 4,
+);
+try {
+  final thumbnailBytes = await thumbnailRenderer.renderThumbnail(
+    exerciseId: 'barbell-bench-press',
+    sex: ExerciseSex.male,
+    size: const Size(200, 200),
+    frame: 0,
+    theme: ExerciseTheme.softBlue,
+    accent: const Color(0xFFFF5A4E),
+  );
+} finally {
+  // Always dispose the renderer when done
+  thumbnailRenderer.dispose();
+}
+```
+
 ### Example App (Remote & Local Modes)
 
 The [`example/`](example/lib/main.dart) app includes an in-app **Remote / Local** switcher:

@@ -11,6 +11,8 @@ import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
 import 'package:exercise_player_3d/src/rendering/canvas_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/scene_assembler.dart';
+import 'package:exercise_player_3d/src/rendering/scene_pose_helper.dart';
+import 'package:exercise_player_3d/src/rendering/skin_image_cache.dart';
 import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
 
@@ -153,7 +155,7 @@ class ContactSheetRenderer {
     ui.Image? overlayImage;
 
     try {
-      skinImage = await _decodeSkinImage(assets.skinBytes);
+      skinImage = await SkinImageCache.shared.acquire(assets.skinBytes);
       overlayImage =
           hasHighlight ? await _decodeMaskOverlay(occlusionOverlay) : null;
       final weights = <String, double>{mode: 1.0};
@@ -264,8 +266,8 @@ class ContactSheetRenderer {
       }
     } finally {
       overlayImage?.dispose();
-      skinImage?.dispose();
       renderer.dispose();
+      skinImage?.dispose();
     }
   }
 
@@ -511,22 +513,6 @@ class ContactSheetRenderer {
     return completer.future;
   }
 
-  static Future<ui.Image?> _decodeSkinImage(Uint8List skinBytes) async {
-    if (skinBytes.isEmpty) return null;
-    try {
-      final codec = await ui.instantiateImageCodec(skinBytes);
-      try {
-        final frameInfo = await codec.getNextFrame();
-        return frameInfo.image;
-      } finally {
-        codec.dispose();
-      }
-    } on Object {
-      // Allow rendering without skin texture if bytes are synthetic/unrecognized.
-      return null;
-    }
-  }
-
   static ExerciseMistake? _findMistake(Exercise? exercise, String mode) {
     if (exercise == null || mode == 'good') return null;
     for (final mistake in exercise.mistakes) {
@@ -563,18 +549,10 @@ class ContactSheetRenderer {
       }
     }
 
-    final muscleCount = (skin.clip.header.counts.length - 1).clamp(0, 64);
-    final opacity = <double>[
-      for (var i = 0; i < muscleCount; i++)
-        if (exercise != null && i < exercise.muscles.length)
-          exercise.muscles[i].share
-        else
-          1.0,
-    ];
     return (
-      paintWeights: PaintSolver.paintMuscles(
+      paintWeights: ScenePoseHelper.computeMusclePaintWeights(
         skin,
-        opacity,
+        exercise: exercise,
       ),
       isMistakeHighlight: false,
     );

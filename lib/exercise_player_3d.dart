@@ -15,5 +15,6 @@ export 'src/models/exercise_clip.dart';
 export 'src/models/exercise_equipment.dart';
 export 'src/models/exercise_rig.dart';
 export 'src/rendering/exercise_theme.dart';
+export 'src/rendering/exercise_thumbnail_renderer.dart';
 export 'src/widgets/exercise_player_3d.dart';
 export 'src/widgets/exercise_player_controller.dart';

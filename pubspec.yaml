@@ -3,7 +3,7 @@ description: >-
   Pure Dart/Flutter 3D animated exercise player supporting the open-source
   TTF1 exercise format, dual-quaternion skinning, equipment, muscle isolation,
   and mistake comparisons.
-version: 0.1.0
+version: 0.2.0
 homepage: https://lerpof.github.io/exercise_player_3d/
 repository: https://github.com/lerpof/exercise_player_3d
 issue_tracker: https://github.com/lerpof/exercise_player_3d/issues

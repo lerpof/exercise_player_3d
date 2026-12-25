@@ -4,6 +4,7 @@ import 'package:exercise_player_3d/src/engine/orbit_camera.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
 import 'package:exercise_player_3d/src/models/exercise.dart';
 import 'package:exercise_player_3d/src/models/exercise_clip.dart';
+import 'package:exercise_player_3d/src/rendering/scene_pose_helper.dart';
 
 class _FormTransition {
   _FormTransition(this.from, this.to);
@@ -72,10 +73,7 @@ class PlaybackEngine {
     _clock = 0.0;
     _transition = null;
     _weights = <String, double>{_targetForm: 1.0};
-    final cam = skin.clip.header.camera;
-    if (cam != null) {
-      camera.show(cam, skin.clip.header.bounds);
-    }
+    ScenePoseHelper.applyClipFraming(camera, skin.clip);
     if (_mistake != null) {
       camera.look(guide(), mistake: true, jump: true);
     }
