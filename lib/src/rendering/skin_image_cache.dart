@@ -19,14 +19,24 @@ class _InFlightDecode {
 class SkinImageCache {
   /// Creates a [SkinImageCache] retaining up to [capacity] decoded master
   /// images.
-  SkinImageCache({this.capacity = defaultCapacity})
-      : assert(capacity > 0, 'capacity must be positive');
+  ///
+  /// Throws an [ArgumentError] if [capacity] is less than or equal to `0`.
+  SkinImageCache({this.capacity = defaultCapacity}) {
+    if (capacity <= 0) {
+      throw ArgumentError.value(capacity, 'capacity', 'Must be positive.');
+    }
+  }
 
   /// Default LRU capacity (`4`: covers `male`, `female`, and up to 2 custom skins).
   static const int defaultCapacity = 4;
 
   /// Shared process-wide cache used by players and headless renderers.
   static final SkinImageCache shared = SkinImageCache();
+
+  /// Returns the content fingerprint (`length` + SHA-256) used to key cache
+  /// entries for [skinBytes].
+  static String fingerprint(Uint8List skinBytes) =>
+      '${skinBytes.length}:${sha256.convert(skinBytes)}';
 
   /// Maximum number of decoded master images retained before LRU eviction.
   final int capacity;
@@ -48,21 +58,23 @@ class SkinImageCache {
 
   /// Acquires an independent [ui.Image] handle for [skinBytes].
   ///
-  /// Returns `null` immediately for empty bytes or if decoding fails. Callers
-  /// own the returned handle and must call `dispose()` on it when done.
-  Future<ui.Image?> acquire(Uint8List skinBytes) {
+  /// Callers that already computed [fingerprint] for [skinBytes] may pass it as
+  /// [key] to avoid hashing twice. Returns `null` immediately for empty bytes
+  /// or if decoding fails. Callers own the returned handle and must call
+  /// `dispose()` on it when done.
+  Future<ui.Image?> acquire(Uint8List skinBytes, {String? key}) {
     if (skinBytes.isEmpty) {
       return Future<ui.Image?>.value();
     }
 
-    final key = '${skinBytes.length}:${sha256.convert(skinBytes)}';
-    final cached = _entries.remove(key);
+    final cacheKey = key ?? fingerprint(skinBytes);
+    final cached = _entries.remove(cacheKey);
     if (cached != null) {
-      _entries[key] = cached;
+      _entries[cacheKey] = cached;
       return Future<ui.Image?>.value(cached.clone());
     }
 
-    final existing = _inFlight[key];
+    final existing = _inFlight[cacheKey];
     if (existing != null) {
       final completer = Completer<ui.Image?>();
       existing.waiters.add(completer);
@@ -72,9 +84,9 @@ class SkinImageCache {
     final inFlight = _InFlightDecode();
     final completer = Completer<ui.Image?>();
     inFlight.waiters.add(completer);
-    _inFlight[key] = inFlight;
+    _inFlight[cacheKey] = inFlight;
 
-    unawaited(_decode(key, skinBytes, inFlight, _generation));
+    unawaited(_decode(cacheKey, skinBytes, inFlight, _generation));
     return completer.future;
   }
 
@@ -117,30 +129,58 @@ class SkinImageCache {
 
     if (master == null) {
       for (final waiter in inFlight.waiters) {
-        waiter.complete(null);
+        if (!waiter.isCompleted) {
+          waiter.complete(null);
+        }
       }
       return;
     }
 
     // Clone for every waiter before inserting/evicting or discarding master so
     // no waiter can observe a disposed master handle.
-    final clones = <ui.Image>[
-      for (var i = 0; i < inFlight.waiters.length; i++) master.clone(),
-    ];
-
-    if (generation != _generation) {
-      master.dispose();
-    } else {
-      _entries.remove(key)?.dispose();
-      while (_entries.length >= capacity) {
-        final oldestKey = _entries.keys.first;
-        _entries.remove(oldestKey)?.dispose();
+    final clones = <ui.Image>[];
+    var masterOwnedByCache = false;
+    var completedCount = 0;
+    try {
+      for (var i = 0; i < inFlight.waiters.length; i++) {
+        clones.add(master.clone());
       }
-      _entries[key] = master;
-    }
 
-    for (var i = 0; i < inFlight.waiters.length; i++) {
-      inFlight.waiters[i].complete(clones[i]);
+      if (generation != _generation) {
+        final stale = master;
+        master = null;
+        stale.dispose();
+      } else {
+        _entries.remove(key)?.dispose();
+        while (_entries.length >= capacity) {
+          final oldestKey = _entries.keys.first;
+          _entries.remove(oldestKey)?.dispose();
+        }
+        _entries[key] = master;
+        masterOwnedByCache = true;
+      }
+
+      for (; completedCount < inFlight.waiters.length; completedCount++) {
+        final waiter = inFlight.waiters[completedCount];
+        if (!waiter.isCompleted) {
+          waiter.complete(clones[completedCount]);
+        } else {
+          clones[completedCount].dispose();
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      if (!masterOwnedByCache) {
+        master?.dispose();
+      }
+      for (var i = completedCount; i < clones.length; i++) {
+        clones[i].dispose();
+      }
+      for (var i = completedCount; i < inFlight.waiters.length; i++) {
+        final waiter = inFlight.waiters[i];
+        if (!waiter.isCompleted) {
+          waiter.completeError(error, stackTrace);
+        }
+      }
     }
   }
 }

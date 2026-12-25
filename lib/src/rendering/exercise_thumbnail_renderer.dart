@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:crypto/crypto.dart';
 import 'package:exercise_player_3d/src/data/exercise_data_source.dart';
 import 'package:exercise_player_3d/src/engine/orbit_camera.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
@@ -114,7 +113,7 @@ class ExerciseThumbnailRenderer {
       frame: frame,
       muscle: muscle,
       theme: theme,
-      accentArgb: accent.toARGB32(),
+      accent: accent,
       muscleShares: exercise == null
           ? const <ExerciseMuscle>[]
           : List<ExerciseMuscle>.unmodifiable(exercise.muscles),
@@ -133,7 +132,6 @@ class ExerciseThumbnailRenderer {
         key: key,
         completer: completer,
         exercise: exercise,
-        accent: accent,
       ),
     );
     return completer.future;
@@ -199,7 +197,6 @@ class ExerciseThumbnailRenderer {
     required _ThumbnailKey key,
     required Completer<Uint8List> completer,
     required Exercise? exercise,
-    required Color accent,
   }) async {
     try {
       await _acquireSlot();
@@ -259,7 +256,7 @@ class ExerciseThumbnailRenderer {
               equipment: assembler.instances,
               paintWeights: paintWeights,
               theme: key.theme,
-              accent: accent,
+              accent: key.accent,
               isMistakeHighlight: false,
               skinImage: skinImage,
             ),
@@ -322,21 +319,37 @@ class ExerciseThumbnailRenderer {
 
   Future<ui.Image?> _acquireSkinImage(Uint8List skinBytes) async {
     if (skinBytes.isEmpty) return null;
-    final fingerprint = '${skinBytes.length}:${sha256.convert(skinBytes)}';
-    final cached = _skinClones[fingerprint];
-    if (cached != null) return cached;
+    final fingerprint = SkinImageCache.fingerprint(skinBytes);
+    final cached = _skinClones.remove(fingerprint);
+    if (cached != null) {
+      _skinClones[fingerprint] = cached;
+      return cached;
+    }
 
-    final acquired = await SkinImageCache.shared.acquire(skinBytes);
+    final acquired = await SkinImageCache.shared.acquire(
+      skinBytes,
+      key: fingerprint,
+    );
     if (_disposed) {
       acquired?.dispose();
       throw StateError('ExerciseThumbnailRenderer has been disposed');
     }
     if (acquired == null) return null;
 
-    final existing = _skinClones[fingerprint];
+    final existing = _skinClones.remove(fingerprint);
     if (existing != null) {
+      _skinClones[fingerprint] = existing;
       acquired.dispose();
       return existing;
+    }
+    while (_skinClones.length >= SkinImageCache.defaultCapacity) {
+      final oldestKey = _skinClones.keys.first;
+      final oldest = _skinClones.remove(oldestKey);
+      if (oldest != null) {
+        // Release the cached ImageShader before disposing the evicted image.
+        _renderer.dispose();
+        oldest.dispose();
+      }
     }
     _skinClones[fingerprint] = acquired;
     return acquired;
@@ -353,7 +366,7 @@ class _ThumbnailKey {
     required this.frame,
     required this.muscle,
     required this.theme,
-    required this.accentArgb,
+    required this.accent,
     required this.muscleShares,
   });
 
@@ -364,7 +377,7 @@ class _ThumbnailKey {
   final int frame;
   final int muscle;
   final ExerciseTheme theme;
-  final int accentArgb;
+  final Color accent;
   final List<ExerciseMuscle> muscleShares;
 
   @override
@@ -378,7 +391,7 @@ class _ThumbnailKey {
           other.frame == frame &&
           other.muscle == muscle &&
           other.theme == theme &&
-          other.accentArgb == accentArgb &&
+          other.accent == accent &&
           listEquals(other.muscleShares, muscleShares);
 
   @override
@@ -390,7 +403,7 @@ class _ThumbnailKey {
         frame,
         muscle,
         theme,
-        accentArgb,
+        accent,
         Object.hashAll(muscleShares),
       );
 }

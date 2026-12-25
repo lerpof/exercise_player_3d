@@ -2,7 +2,7 @@
 
 * Headless `ExerciseThumbnailRenderer` for offscreen static pose PNG thumbnail generation with bounded concurrency (`maxConcurrent`), in-flight deduplication, and safe `dispose()`.
 * Shared `SkinImageCache` bounded LRU decoded skin texture cache shared across `ExercisePlayer3D`, `ExerciseThumbnailRenderer`, and `ContactSheetRenderer` to avoid redundant decoding and native shader leaks.
-* `ScenePoseHelper` extracting pure-Dart clip framing, scene assembly, and muscle paint weight parity across renderers.
+* `ScenePoseHelper` extracting pure-Dart clip framing and muscle paint weight parity across renderers.
 * `CanvasExerciseRenderer` shader disposal fix.
 
 ## 0.1.0

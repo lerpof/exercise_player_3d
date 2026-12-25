@@ -215,8 +215,8 @@ class _ExercisePlayer3DState extends State<ExercisePlayer3D>
   void dispose() {
     widget.controller?.removeListener(_onControllerChanged);
     _ticker.dispose();
-    _skinImage?.dispose();
     _renderer.dispose();
+    _skinImage?.dispose();
     _paintTick.dispose();
     super.dispose();
   }

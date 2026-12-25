@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../test_helpers.dart';
+import 'rendering_test_helpers.dart';
 
 const List<int> _pngMagic = <int>[
   0x89,
@@ -41,27 +42,6 @@ Future<({int width, int height, Uint8List rgba})> _decodePngRgba(
     }
   } finally {
     codec.dispose();
-  }
-}
-
-Future<Uint8List> _buildSolidPng(int argbColor) async {
-  final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder, const ui.Rect.fromLTWH(0, 0, 4, 4)).drawRect(
-    const ui.Rect.fromLTWH(0, 0, 4, 4),
-    ui.Paint()..color = ui.Color(argbColor),
-  );
-  final picture = recorder.endRecording();
-  final ui.Image image;
-  try {
-    image = await picture.toImage(4, 4);
-  } finally {
-    picture.dispose();
-  }
-  try {
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    return data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-  } finally {
-    image.dispose();
   }
 }
 
@@ -767,11 +747,90 @@ void main() {
       },
     );
 
+    test(
+      'bounds skin clone cache and handles >4 distinct skins concurrently and sequentially',
+      () async {
+        final skins = <String, Uint8List>{
+          'skin-0': await buildSolidPng(0xFF202020),
+          'skin-1': await buildSolidPng(0xFF404040),
+          'skin-2': await buildSolidPng(0xFF606060),
+          'skin-3': await buildSolidPng(0xFF808080),
+          'skin-4': await buildSolidPng(0xFFA0A0A0),
+          'skin-5': await buildSolidPng(0xFFC0C0C0),
+        };
+        final scene = _buildTwoMuscleRigAndClip();
+        final baseDs = MemoryExerciseDataSource(
+          clips: <String, Uint8List>{
+            for (final id in skins.keys) '$id-male': scene.clipBytes,
+          },
+          rigs: <String, ({String json, Uint8List bin})>{
+            'body-grip-male': (json: scene.rigJson, bin: scene.rigBin),
+          },
+          equipment: <String, ({String json, Uint8List bin})>{
+            'bench': scene.eq,
+          },
+          skins: <ExerciseSex, Uint8List>{ExerciseSex.male: Uint8List(0)},
+        );
+        final skinDs = _SpyDataSource(
+          baseDs,
+          onLoadScene: (id, _, proceed) async {
+            final assets = await proceed();
+            return ExerciseSceneAssets(
+              clip: assets.clip,
+              rig: assets.rig,
+              equipment: assets.equipment,
+              skinBytes: skins[id]!,
+            );
+          },
+        );
+        final renderer = ExerciseThumbnailRenderer(
+          dataSource: skinDs,
+        );
+        addTearDown(renderer.dispose);
+
+        final concurrentPngs = await Future.wait<Uint8List>(<Future<Uint8List>>[
+          for (final id in skins.keys)
+            renderer.renderThumbnail(
+              exerciseId: id,
+              size: const Size.square(48),
+            ),
+        ]);
+        for (final png in concurrentPngs) {
+          expect(png.sublist(0, 8), equals(_pngMagic));
+        }
+        expect(
+          SkinImageCache.shared.debugCacheLength,
+          equals(SkinImageCache.defaultCapacity),
+        );
+        expect(SkinImageCache.shared.debugDecodeCount, equals(skins.length));
+
+        final reRenderedFirst = await renderer.renderThumbnail(
+          exerciseId: 'skin-0',
+          size: const Size.square(48),
+        );
+        expect(reRenderedFirst, equals(concurrentPngs[0]));
+        expect(
+          SkinImageCache.shared.debugCacheLength,
+          equals(SkinImageCache.defaultCapacity),
+        );
+        expect(
+          SkinImageCache.shared.debugDecodeCount,
+          equals(skins.length + 1),
+        );
+
+        final sequentialLast = await renderer.renderThumbnail(
+          exerciseId: 'skin-5',
+          size: const Size.square(48),
+        );
+        expect(sequentialLast, equals(concurrentPngs[5]));
+      },
+    );
+
     testWidgets(
       'shares SkinImageCache with ExercisePlayer3D (single decode, dispose isolation)',
       (tester) async {
         final skinBytes = await tester.runAsync(
-          () => _buildSolidPng(0xFF707070),
+          () => buildSolidPng(0xFF707070),
         );
         final ds = _buildMemoryDataSource(skinBytes: skinBytes);
 

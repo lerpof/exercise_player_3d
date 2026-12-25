@@ -80,20 +80,23 @@ final dataSource = RemoteExerciseDataSource(
 Render static pose PNG thumbnails offscreen without mounting widget trees:
 
 ```dart
-final thumbnailBytes = await ExerciseThumbnailRenderer(
+final thumbnailRenderer = ExerciseThumbnailRenderer(
   dataSource: dataSource,
   maxConcurrent: 4,
-).renderThumbnail(
-  exerciseId: 'barbell-bench-press',
-  sex: ExerciseSex.male,
-  size: const Size(200, 200),
-  frame: 0,
-  theme: ExerciseTheme.softBlue,
-  accent: const Color(0xFFFF5A4E),
 );
-
-// Always dispose the renderer when done
-thumbnailRenderer.dispose();
+try {
+  final thumbnailBytes = await thumbnailRenderer.renderThumbnail(
+    exerciseId: 'barbell-bench-press',
+    sex: ExerciseSex.male,
+    size: const Size(200, 200),
+    frame: 0,
+    theme: ExerciseTheme.softBlue,
+    accent: const Color(0xFFFF5A4E),
+  );
+} finally {
+  // Always dispose the renderer when done
+  thumbnailRenderer.dispose();
+}
 ```
 
 ### Example App (Remote & Local Modes)

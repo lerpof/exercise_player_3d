@@ -11,27 +11,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../test_helpers.dart';
-
-Future<Uint8List> _buildSolidPng(int argbColor) async {
-  final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder, const ui.Rect.fromLTWH(0, 0, 4, 4)).drawRect(
-    const ui.Rect.fromLTWH(0, 0, 4, 4),
-    ui.Paint()..color = ui.Color(argbColor),
-  );
-  final picture = recorder.endRecording();
-  final ui.Image image;
-  try {
-    image = await picture.toImage(4, 4);
-  } finally {
-    picture.dispose();
-  }
-  try {
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    return data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-  } finally {
-    image.dispose();
-  }
-}
+import 'rendering_test_helpers.dart';
 
 void main() {
   setUp(SkinImageCache.shared.clear);
@@ -39,6 +19,11 @@ void main() {
   tearDown(SkinImageCache.shared.clear);
 
   group('SkinImageCache', () {
+    test('throws ArgumentError when capacity is not positive', () {
+      expect(() => SkinImageCache(capacity: 0), throwsArgumentError);
+      expect(() => SkinImageCache(capacity: -1), throwsArgumentError);
+    });
+
     test('returns null for empty bytes without decoding or caching', () async {
       final cache = SkinImageCache();
       addTearDown(cache.clear);
@@ -67,7 +52,7 @@ void main() {
       () async {
         final cache = SkinImageCache();
         addTearDown(cache.clear);
-        final pngBytes = await _buildSolidPng(0xFF808080);
+        final pngBytes = await buildSolidPng(0xFF808080);
 
         final first = await cache.acquire(pngBytes);
         final second = await cache.acquire(pngBytes);
@@ -90,7 +75,7 @@ void main() {
     test('concurrent acquires share a single in-flight decode', () async {
       final cache = SkinImageCache();
       addTearDown(cache.clear);
-      final pngBytes = await _buildSolidPng(0xFFA0A0A0);
+      final pngBytes = await buildSolidPng(0xFFA0A0A0);
 
       final results = await Future.wait<ui.Image?>(<Future<ui.Image?>>[
         cache.acquire(pngBytes),
@@ -117,17 +102,34 @@ void main() {
       expect(await results[2]!.toByteData(), isNotNull);
     });
 
+    test('clear() during in-flight decode does not repopulate cache', () async {
+      final cache = SkinImageCache();
+      addTearDown(cache.clear);
+      final pngBytes = await buildSolidPng(0xFF666666);
+
+      final pending = cache.acquire(pngBytes);
+      cache.clear();
+      final image = await pending;
+      addTearDown(() => image?.dispose());
+
+      expect(image, isNotNull);
+      expect(image!.debugDisposed, isFalse);
+      expect(await image.toByteData(), isNotNull);
+      expect(cache.debugCacheLength, 0);
+      expect(cache.debugDecodeCount, 0);
+    });
+
     test(
       'LRU eviction caps at 4 entries and preserves live consumer clones',
       () async {
         final cache = SkinImageCache();
         addTearDown(cache.clear);
 
-        final pngA = await _buildSolidPng(0xFF101010);
-        final pngB = await _buildSolidPng(0xFF303030);
-        final pngC = await _buildSolidPng(0xFF505050);
-        final pngD = await _buildSolidPng(0xFF707070);
-        final pngE = await _buildSolidPng(0xFF909090);
+        final pngA = await buildSolidPng(0xFF101010);
+        final pngB = await buildSolidPng(0xFF303030);
+        final pngC = await buildSolidPng(0xFF505050);
+        final pngD = await buildSolidPng(0xFF707070);
+        final pngE = await buildSolidPng(0xFF909090);
 
         final cloneA = await cache.acquire(pngA);
         final cloneB = await cache.acquire(pngB);
@@ -183,10 +185,10 @@ void main() {
         ..show(clip.header.camera!, clip.header.bounds);
 
       final imgA = await SkinImageCache.shared.acquire(
-        await _buildSolidPng(0xFF444444),
+        await buildSolidPng(0xFF444444),
       );
       final imgB = await SkinImageCache.shared.acquire(
-        await _buildSolidPng(0xFF888888),
+        await buildSolidPng(0xFF888888),
       );
       addTearDown(() {
         imgA?.dispose();
@@ -255,7 +257,7 @@ void main() {
           prop: 'bar-heavy',
         );
         final skinBytes = await tester.runAsync(
-          () => _buildSolidPng(0xFF909090),
+          () => buildSolidPng(0xFF909090),
         );
 
         final dataSource = MemoryExerciseDataSource(

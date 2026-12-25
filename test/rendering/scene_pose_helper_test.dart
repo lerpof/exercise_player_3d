@@ -19,12 +19,30 @@ void main() {
       final skin = SkinningEngine(clip: clip, rig: rig);
 
       final playback = PlaybackEngine()..show(skin);
+      playback.camera.place(1);
 
       final helperCamera = OrbitCamera();
       ScenePoseHelper.applyClipFraming(helperCamera, clip);
+      helperCamera.place(1);
+
+      final defaultCamera = OrbitCamera()..place(1);
 
       expect(helperCamera.distance, equals(playback.camera.distance));
       expect(helperCamera.target, equals(playback.camera.target));
+      expect(helperCamera.direction, equals(playback.camera.direction));
+      expect(helperCamera.eye, equals(playback.camera.eye));
+      expect(
+        helperCamera.viewProjectionMatrix(1),
+        equals(playback.camera.viewProjectionMatrix(1)),
+      );
+      expect(helperCamera.distance, isNot(equals(defaultCamera.distance)));
+      expect(helperCamera.target, isNot(equals(defaultCamera.target)));
+      expect(helperCamera.direction, isNot(equals(defaultCamera.direction)));
+      expect(helperCamera.eye, isNot(equals(defaultCamera.eye)));
+      expect(
+        helperCamera.viewProjectionMatrix(1),
+        isNot(equals(defaultCamera.viewProjectionMatrix(1))),
+      );
     });
 
     test('applyClipFraming is a safe no-op when camera is null', () {
@@ -74,7 +92,7 @@ void main() {
         id: 'test',
         name: 'Test',
         muscles: <ExerciseMuscle>[
-          ExerciseMuscle(name: 'Chest', share: 1),
+          ExerciseMuscle(name: 'Chest', share: 0.4),
         ],
         mistakes: <ExerciseMistake>[],
         frames: 1,
@@ -88,7 +106,7 @@ void main() {
       );
       final expectedCustomOpacity = <double>[
         for (var i = 0; i < muscleCount; i++)
-          if (i == 0) 1 else 1,
+          if (i == 0) 0.4 else 1,
       ];
       final expectedCustomWeights = PaintSolver.paintMuscles(
         skin,
@@ -97,6 +115,7 @@ void main() {
       );
 
       expect(weightsCustom, equals(expectedCustomWeights));
+      expect(weightsCustom, isNot(equals(weightsDefault)));
     });
   });
 }

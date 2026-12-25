@@ -1,12 +1,12 @@
-import 'dart:typed_data';
-
 import 'package:exercise_player_3d/src/engine/orbit_camera.dart';
 import 'package:exercise_player_3d/src/engine/paint_solver.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
 import 'package:exercise_player_3d/src/models/exercise.dart';
 import 'package:exercise_player_3d/src/models/exercise_clip.dart';
+import 'package:flutter/foundation.dart';
 
 /// Pure-Dart helper for scene camera framing and muscle paint weight computation.
+@internal
 abstract final class ScenePoseHelper {
   /// Applies [clip] camera framing and bounds to [camera] if present.
   static void applyClipFraming(OrbitCamera camera, ExerciseClip clip) {

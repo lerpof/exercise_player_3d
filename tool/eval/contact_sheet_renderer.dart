@@ -266,8 +266,8 @@ class ContactSheetRenderer {
       }
     } finally {
       overlayImage?.dispose();
-      skinImage?.dispose();
       renderer.dispose();
+      skinImage?.dispose();
     }
   }
 
