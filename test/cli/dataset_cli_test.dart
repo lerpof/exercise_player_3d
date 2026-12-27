@@ -191,10 +191,25 @@ void main() {
 
     Map<String, Uint8List> buildServerFiles({
       bool includeParentLicense = true,
+      bool includeAnatomy = true,
     }) {
       return <String, Uint8List>{
         if (includeParentLicense)
           '/LICENSE': Uint8List.fromList(utf8.encode('MIT License\n')),
+        if (includeAnatomy) ...{
+          '/data/anatomy/male.json': Uint8List.fromList(
+            utf8.encode(
+              '{"rig":"body-palm-flat-male","muscles":[],"counts":[],"layout":{"faces":[0,0]}}',
+            ),
+          ),
+          '/data/anatomy/male.bin': Uint8List(0),
+          '/data/anatomy/female.json': Uint8List.fromList(
+            utf8.encode(
+              '{"rig":"body-palm-flat-female","muscles":[],"counts":[],"layout":{"faces":[0,0]}}',
+            ),
+          ),
+          '/data/anatomy/female.bin': Uint8List(0),
+        },
         '/data/catalog.json': Uint8List.fromList(utf8.encode(catalogJson)),
         '/data/clips/barbell-bench-press-male.bin': benchMaleClip,
         '/data/clips/barbell-bench-press-female.bin': benchFemaleClip,

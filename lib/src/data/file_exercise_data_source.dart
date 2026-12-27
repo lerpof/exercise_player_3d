@@ -2,10 +2,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:exercise_player_3d/src/data/exercise_data_source.dart';
+import 'package:exercise_player_3d/src/format/anatomy_parser.dart';
 import 'package:exercise_player_3d/src/format/catalog_parser.dart';
 import 'package:exercise_player_3d/src/format/equipment_parser.dart';
 import 'package:exercise_player_3d/src/format/rig_parser.dart';
 import 'package:exercise_player_3d/src/format/ttf1_parser.dart';
+import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:exercise_player_3d/src/models/exercise.dart';
 import 'package:exercise_player_3d/src/models/exercise_clip.dart';
 import 'package:exercise_player_3d/src/models/exercise_equipment.dart';
@@ -30,6 +32,7 @@ class FileExerciseDataSource extends ExerciseDataSource {
   final Map<String, ExerciseRig> _rigCache = {};
   final Map<String, ExerciseEquipment> _equipmentCache = {};
   final Map<ExerciseSex, Uint8List> _skinCache = {};
+  final Map<ExerciseSex, BodyAnatomy> _anatomyCache = {};
 
   @override
   Future<List<Exercise>> loadCatalog() async {
@@ -118,6 +121,45 @@ class FileExerciseDataSource extends ExerciseDataSource {
     return bytes;
   }
 
-  File _file(List<String> segments) =>
-      File(p.joinAll([rootDirectory.path, ...segments]));
+  @override
+  Future<BodyAnatomy> loadAnatomy(ExerciseSex sex) async {
+    final cached = _anatomyCache[sex];
+    if (cached != null) return cached;
+
+    final jsonFile = _file(['anatomy', '${sex.key}.json']);
+    final binFile = _file(['anatomy', '${sex.key}.bin']);
+    final BodyAnatomy anatomy;
+    if (jsonFile.existsSync() && binFile.existsSync()) {
+      final jsonStr = await jsonFile.readAsString();
+      final binBytes = await binFile.readAsBytes();
+      anatomy = AnatomyParser.parse(headerJson: jsonStr, binary: binBytes);
+    } else {
+      anatomy = await super.loadAnatomy(sex);
+    }
+    _anatomyCache[sex] = anatomy;
+    return anatomy;
+  }
+
+  File _file(List<String> segments) {
+    for (final segment in segments) {
+      if (segment.isEmpty ||
+          segment == '.' ||
+          segment == '..' ||
+          segment.contains('/') ||
+          segment.contains(r'\')) {
+        throw ExerciseDataException(
+          'Refusing to resolve path outside root directory: "$segment"',
+        );
+      }
+    }
+    final joined = p.joinAll([rootDirectory.path, ...segments]);
+    final rootAbs = p.normalize(p.absolute(rootDirectory.path));
+    final targetAbs = p.normalize(p.absolute(joined));
+    if (!p.isWithin(rootAbs, targetAbs)) {
+      throw ExerciseDataException(
+        'Refusing to resolve path outside root directory: "${segments.join('/')}"',
+      );
+    }
+    return File(targetAbs);
+  }
 }

@@ -27,6 +27,51 @@ import 'src/exercise_thumbnail.dart';
 const defaultExerciseBaseUrl =
     'https://raw.githubusercontent.com/lerpof/exercise_player_3d_data/main/data/';
 
+enum _WorkoutPreset {
+  fullBody('Full Body', {
+    'Chest': 0.95,
+    'Front Delts': 0.72,
+    'Triceps': 0.65,
+    'Lats': 0.85,
+    'Quads': 0.80,
+    'Glutes': 0.60,
+    'Core': 0.45,
+    'Biceps': 0.50,
+    'Calves': 0.35,
+  }),
+  push('Push', {
+    'Chest': 1.0,
+    'Front Delts': 0.80,
+    'Side Delts': 0.55,
+    'Triceps': 0.85,
+    'Core': 0.35,
+  }),
+  pull('Pull', {
+    'Lats': 1.0,
+    'Upper Back': 0.85,
+    'Traps': 0.65,
+    'Rear Delts': 0.70,
+    'Biceps': 0.80,
+    'Forearms': 0.55,
+    'Lower Back': 0.45,
+  }),
+  legs('Legs', {
+    'Quads': 1.0,
+    'Glutes': 0.90,
+    'Hamstrings': 0.80,
+    'Calves': 0.65,
+    'Adductors': 0.50,
+    'Abductors': 0.45,
+    'Core': 0.40,
+  }),
+  clear('Clear', {});
+
+  const _WorkoutPreset(this.label, this.activations);
+
+  final String label;
+  final Map<String, double> activations;
+}
+
 const _envBaseUrl = String.fromEnvironment('EXERCISE_BASE_URL');
 const _envCacheDir = String.fromEnvironment('EXERCISE_CACHE_DIR');
 const _envDataDir = String.fromEnvironment('EXERCISE_DATA_DIR');
@@ -38,6 +83,11 @@ enum ExampleDataMode {
 
   /// Loads exercise assets locally from bundled assets or `EXERCISE_DATA_DIR`.
   local,
+}
+
+enum _ExampleView {
+  exercises,
+  muscleMap,
 }
 
 /// Factory creating an [ExerciseDataSource] for the given [ExampleDataMode].
@@ -119,12 +169,17 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   late ExerciseDataSource _dataSource;
   late ExerciseThumbnailCache _thumbnailCache;
   late final ExercisePlayerController _controller;
+  late final MuscleMapController _muscleMapController;
   final ValueNotifier<ExerciseFilter> _filterNotifier =
       ValueNotifier<ExerciseFilter>(const ExerciseFilter());
 
   int _catalogLoadGeneration = 0;
   List<Exercise> _catalog = const [];
   Exercise? _selectedExercise;
+  _ExampleView _view = _ExampleView.exercises;
+  _WorkoutPreset? _workoutPreset = _WorkoutPreset.fullBody;
+  Map<String, double> _muscleActivations =
+      Map<String, double>.unmodifiable(_WorkoutPreset.fullBody.activations);
   ExerciseSex _sex = ExerciseSex.male;
   ExerciseTheme _theme = ExerciseTheme.softBlue;
   bool _catalogLoading = true;
@@ -137,6 +192,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     _dataSource = widget.dataSourceFactory(_mode);
     _thumbnailCache = ExerciseThumbnailCache(dataSource: _dataSource);
     _controller = ExercisePlayerController();
+    _muscleMapController = MuscleMapController();
     unawaited(_loadCatalog());
   }
 
@@ -144,6 +200,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   void dispose() {
     _filterNotifier.dispose();
     _controller.dispose();
+    _muscleMapController.dispose();
     _thumbnailCache.dispose();
     _dataSource.dispose();
     super.dispose();
@@ -158,6 +215,7 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     _controller
       ..setMistake(null)
       ..selectMuscle(0);
+    _muscleMapController.selectMuscle(null);
     _filterNotifier.value = const ExerciseFilter();
     setState(() {
       _mode = nextMode;
@@ -242,6 +300,58 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     );
   }
 
+  void _selectWorkoutPreset(_WorkoutPreset preset) {
+    _muscleMapController.selectMuscle(null);
+    setState(() {
+      _workoutPreset = preset;
+      _muscleActivations = Map<String, double>.unmodifiable(preset.activations);
+    });
+  }
+
+  void _updateSelectedMuscleIntensity(String muscle, double value) {
+    final next = Map<String, double>.from(_muscleActivations);
+    if (value <= 0.0) {
+      next.remove(muscle);
+    } else {
+      next[muscle] = value.clamp(0.0, 1.0);
+    }
+    setState(() {
+      _workoutPreset = null;
+      _muscleActivations = Map<String, double>.unmodifiable(next);
+    });
+  }
+
+  Widget _buildMuscleMapPane() {
+    return Column(
+      children: [
+        Expanded(
+          child: MuscleMap3D(
+            dataSource: _dataSource,
+            muscleActivations: _muscleActivations,
+            sex: _sex,
+            controller: _muscleMapController,
+            theme: _theme,
+            onMuscleSelected: (muscle) {
+              final next =
+                  muscle == _muscleMapController.selectedMuscle ? null : muscle;
+              _muscleMapController.selectMuscle(next);
+            },
+          ),
+        ),
+        ListenableBuilder(
+          listenable: _muscleMapController,
+          builder: (context, _) => _MuscleMapControlsPanel(
+            controller: _muscleMapController,
+            activations: _muscleActivations,
+            activePreset: _workoutPreset,
+            onSelectPreset: _selectWorkoutPreset,
+            onIntensityChanged: _updateSelectedMuscleIntensity,
+          ),
+        ),
+      ],
+    );
+  }
+
   void _retryCatalogLoad() {
     setState(() {
       _catalogError = null;
@@ -293,7 +403,9 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
           IconButton(
             tooltip: 'Reset camera',
             icon: const Icon(Icons.center_focus_strong),
-            onPressed: _controller.resetCamera,
+            onPressed: _view == _ExampleView.muscleMap
+                ? _muscleMapController.resetCamera
+                : _controller.resetCamera,
           ),
           PopupMenuButton<ExerciseTheme>(
             tooltip: 'Theme',
@@ -332,6 +444,21 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  SegmentedButton<_ExampleView>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: _ExampleView.exercises,
+                        label: Text('Exercises'),
+                      ),
+                      ButtonSegment(
+                        value: _ExampleView.muscleMap,
+                        label: Text('Muscle Map'),
+                      ),
+                    ],
+                    selected: {_view},
+                    onSelectionChanged: (s) => setState(() => _view = s.first),
+                  ),
                   SegmentedButton<ExampleDataMode>(
                     showSelectedIcon: false,
                     segments: const [
@@ -367,67 +494,73 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
             ),
           ),
           Expanded(
-            child: _catalogLoading
-                ? const Center(child: CircularProgressIndicator.adaptive())
-                : _catalogError != null || exercise == null
-                    ? _CatalogErrorView(
-                        mode: _mode,
-                        error: _catalogError,
-                        onRetry: _retryCatalogLoad,
-                      )
-                    : LayoutBuilder(
-                        builder: (context, constraints) {
-                          if (constraints.maxWidth >= 840) {
-                            return Row(
-                              children: [
-                                SizedBox(
-                                  width: 320,
-                                  child: ValueListenableBuilder<ExerciseFilter>(
-                                    valueListenable: _filterNotifier,
-                                    builder: (context, filter, _) =>
-                                        ExerciseBrowser(
-                                      catalog: _catalog,
-                                      filter: filter,
-                                      onFilterChanged: (next) =>
-                                          _filterNotifier.value = next,
-                                      selectedExercise: exercise,
-                                      thumbnailCache: _thumbnailCache,
-                                      sex: _sex,
-                                      theme: _theme,
-                                      onSelectExercise: _selectExercise,
+            child: _view == _ExampleView.muscleMap
+                ? _buildMuscleMapPane()
+                : _catalogLoading
+                    ? const Center(child: CircularProgressIndicator.adaptive())
+                    : _catalogError != null || exercise == null
+                        ? _CatalogErrorView(
+                            mode: _mode,
+                            error: _catalogError,
+                            onRetry: _retryCatalogLoad,
+                          )
+                        : LayoutBuilder(
+                            builder: (context, constraints) {
+                              if (constraints.maxWidth >= 840) {
+                                return Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 320,
+                                      child: ValueListenableBuilder<
+                                          ExerciseFilter>(
+                                        valueListenable: _filterNotifier,
+                                        builder: (context, filter, _) =>
+                                            ExerciseBrowser(
+                                          catalog: _catalog,
+                                          filter: filter,
+                                          onFilterChanged: (next) =>
+                                              _filterNotifier.value = next,
+                                          selectedExercise: exercise,
+                                          thumbnailCache: _thumbnailCache,
+                                          sex: _sex,
+                                          theme: _theme,
+                                          onSelectExercise: _selectExercise,
+                                        ),
+                                      ),
+                                    ),
+                                    const VerticalDivider(width: 1),
+                                    Expanded(child: _buildPlayerPane(exercise)),
+                                  ],
+                                );
+                              }
+                              return Column(
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 4,
+                                    ),
+                                    child:
+                                        ValueListenableBuilder<ExerciseFilter>(
+                                      valueListenable: _filterNotifier,
+                                      builder: (context, filter, _) =>
+                                          _CompactExerciseSelector(
+                                        exercise: exercise,
+                                        thumbnailCache: _thumbnailCache,
+                                        sex: _sex,
+                                        theme: _theme,
+                                        activeFilterCount:
+                                            filter.activeFilterCount,
+                                        onTap: () =>
+                                            _openExerciseSheet(context),
+                                      ),
                                     ),
                                   ),
-                                ),
-                                const VerticalDivider(width: 1),
-                                Expanded(child: _buildPlayerPane(exercise)),
-                              ],
-                            );
-                          }
-                          return Column(
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 4,
-                                ),
-                                child: ValueListenableBuilder<ExerciseFilter>(
-                                  valueListenable: _filterNotifier,
-                                  builder: (context, filter, _) =>
-                                      _CompactExerciseSelector(
-                                    exercise: exercise,
-                                    thumbnailCache: _thumbnailCache,
-                                    sex: _sex,
-                                    theme: _theme,
-                                    activeFilterCount: filter.activeFilterCount,
-                                    onTap: () => _openExerciseSheet(context),
-                                  ),
-                                ),
-                              ),
-                              Expanded(child: _buildPlayerPane(exercise)),
-                            ],
-                          );
-                        },
-                      ),
+                                  Expanded(child: _buildPlayerPane(exercise)),
+                                ],
+                              );
+                            },
+                          ),
           ),
         ],
       ),
@@ -670,6 +803,157 @@ class _ControlsPanel extends StatelessWidget {
                         onSelected: (wrong) => controller.setMistake(
                           controller.mistake,
                           wrong: wrong,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MuscleMapControlsPanel extends StatelessWidget {
+  const _MuscleMapControlsPanel({
+    required this.controller,
+    required this.activations,
+    required this.activePreset,
+    required this.onSelectPreset,
+    required this.onIntensityChanged,
+  });
+
+  final MuscleMapController controller;
+  final Map<String, double> activations;
+  final _WorkoutPreset? activePreset;
+  final ValueChanged<_WorkoutPreset> onSelectPreset;
+  final void Function(String muscle, double value) onIntensityChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = controller.selectedMuscle;
+    final selectedValue =
+        selected == null ? 0.0 : (activations[selected] ?? 0.0).clamp(0.0, 1.0);
+    final readout = selected == null
+        ? 'Tap a muscle or chip to inspect'
+        : 'Selected: $selected (${(selectedValue * 100).round()}%)';
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    readout,
+                    key: const Key('muscle_map_readout'),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      OutlinedButton(
+                        onPressed: controller.showFront,
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('Front'),
+                      ),
+                      OutlinedButton(
+                        onPressed: controller.showBack,
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('Back'),
+                      ),
+                      OutlinedButton(
+                        onPressed: controller.resetCamera,
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('Reset'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (selected != null) ...[
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Text(
+                    'Intensity',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  Expanded(
+                    child: Slider(
+                      key: const Key('muscle_intensity_slider'),
+                      value: selectedValue,
+                      divisions: 20,
+                      label: '${(selectedValue * 100).round()}%',
+                      onChanged: (v) => onIntensityChanged(selected, v),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 40,
+                    child: Text(
+                      '${(selectedValue * 100).round()}%',
+                      textAlign: TextAlign.end,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final preset in _WorkoutPreset.values) ...[
+                    if (preset != _WorkoutPreset.values.first)
+                      const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: Text(preset.label),
+                      selected: activePreset == preset,
+                      onSelected: (_) => onSelectPreset(preset),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (activations.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final entry in activations.entries) ...[
+                      if (entry.key != activations.keys.first)
+                        const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: Text(
+                          '${entry.key} ${(entry.value * 100).round()}%',
+                        ),
+                        selected: selected == entry.key,
+                        onSelected: (_) => controller.selectMuscle(
+                          selected == entry.key ? null : entry.key,
                         ),
                       ),
                     ],

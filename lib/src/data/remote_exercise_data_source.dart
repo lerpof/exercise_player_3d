@@ -4,10 +4,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:exercise_player_3d/src/data/exercise_data_source.dart';
+import 'package:exercise_player_3d/src/format/anatomy_parser.dart';
 import 'package:exercise_player_3d/src/format/catalog_parser.dart';
 import 'package:exercise_player_3d/src/format/equipment_parser.dart';
 import 'package:exercise_player_3d/src/format/rig_parser.dart';
 import 'package:exercise_player_3d/src/format/ttf1_parser.dart';
+import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:exercise_player_3d/src/models/exercise.dart';
 import 'package:exercise_player_3d/src/models/exercise_clip.dart';
 import 'package:exercise_player_3d/src/models/exercise_equipment.dart';
@@ -82,6 +84,7 @@ class RemoteExerciseDataSource extends ExerciseDataSource {
   final Map<String, ExerciseRig> _rigCache = {};
   final Map<String, ExerciseEquipment> _equipmentCache = {};
   final Map<ExerciseSex, Uint8List> _skinCache = {};
+  final Map<ExerciseSex, BodyAnatomy> _anatomyCache = {};
   int _tempCounter = 0;
 
   @override
@@ -170,6 +173,31 @@ class RemoteExerciseDataSource extends ExerciseDataSource {
     return bytes;
   }
 
+  @override
+  Future<BodyAnatomy> loadAnatomy(ExerciseSex sex) async {
+    final cached = _anatomyCache[sex];
+    if (cached != null) return cached;
+
+    final List<Uint8List> results;
+    try {
+      results = await Future.wait([
+        _fetchOrRead('anatomy/${sex.key}.json'),
+        _fetchOrRead('anatomy/${sex.key}.bin'),
+      ]);
+    } on ExerciseDataException {
+      final fallback = await super.loadAnatomy(sex);
+      _anatomyCache[sex] = fallback;
+      return fallback;
+    }
+
+    final anatomy = AnatomyParser.parse(
+      headerJson: utf8.decode(results[0]),
+      binary: results[1],
+    );
+    _anatomyCache[sex] = anatomy;
+    return anatomy;
+  }
+
   Future<Uint8List> _fetchOrRead(
     String relativePath, {
     bool forceRefresh = false,
@@ -221,8 +249,28 @@ class RemoteExerciseDataSource extends ExerciseDataSource {
   File? _cacheFile(String relativePath) {
     final dir = cacheDir;
     if (dir == null) return null;
+    if (relativePath.contains(r'\')) {
+      throw ExerciseDataException(
+        'Refusing to resolve cache path outside cache directory: "$relativePath"',
+      );
+    }
     final segments = relativePath.split('/');
-    return File(p.joinAll([dir.path, ...segments]));
+    for (final segment in segments) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        throw ExerciseDataException(
+          'Refusing to resolve cache path outside cache directory: "$relativePath"',
+        );
+      }
+    }
+    final joined = p.joinAll([dir.path, ...segments]);
+    final rootAbs = p.normalize(p.absolute(dir.path));
+    final targetAbs = p.normalize(p.absolute(joined));
+    if (!p.isWithin(rootAbs, targetAbs)) {
+      throw ExerciseDataException(
+        'Refusing to resolve cache path outside cache directory: "$relativePath"',
+      );
+    }
+    return File(targetAbs);
   }
 
   Future<void> _writeAtomically(File target, Uint8List bytes) async {

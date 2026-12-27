@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 
 import 'package:exercise_player_3d/src/data/exercise_data_source.dart';
+import 'package:exercise_player_3d/src/format/anatomy_parser.dart';
 import 'package:exercise_player_3d/src/format/equipment_parser.dart';
 import 'package:exercise_player_3d/src/format/rig_parser.dart';
 import 'package:exercise_player_3d/src/format/ttf1_parser.dart';
+import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:exercise_player_3d/src/models/exercise.dart';
 import 'package:exercise_player_3d/src/models/exercise_clip.dart';
 import 'package:exercise_player_3d/src/models/exercise_equipment.dart';
@@ -20,18 +22,24 @@ class MemoryExerciseDataSource extends ExerciseDataSource {
     Map<String, ({String json, Uint8List bin})> rigs = const {},
     Map<String, ({String json, Uint8List bin})> equipment = const {},
     Map<ExerciseSex, Uint8List> skins = const {},
+    Map<ExerciseSex, ({String json, Uint8List bin})> anatomy = const {},
   })  : _catalog = List<Exercise>.unmodifiable(catalog),
         _clips = Map<String, Uint8List>.from(clips),
         _rigs = Map<String, ({String json, Uint8List bin})>.from(rigs),
         _equipment =
             Map<String, ({String json, Uint8List bin})>.from(equipment),
-        _skins = Map<ExerciseSex, Uint8List>.from(skins);
+        _skins = Map<ExerciseSex, Uint8List>.from(skins),
+        _anatomy = Map<ExerciseSex, ({String json, Uint8List bin})>.from(
+          anatomy,
+        );
 
   final List<Exercise> _catalog;
   final Map<String, Uint8List> _clips;
   final Map<String, ({String json, Uint8List bin})> _rigs;
   final Map<String, ({String json, Uint8List bin})> _equipment;
   final Map<ExerciseSex, Uint8List> _skins;
+  final Map<ExerciseSex, ({String json, Uint8List bin})> _anatomy;
+  final Map<ExerciseSex, BodyAnatomy> _anatomyCache = {};
 
   @override
   Future<List<Exercise>> loadCatalog() async => _catalog;
@@ -83,5 +91,18 @@ class MemoryExerciseDataSource extends ExerciseDataSource {
       );
     }
     return bytes;
+  }
+
+  @override
+  Future<BodyAnatomy> loadAnatomy(ExerciseSex sex) async {
+    final cached = _anatomyCache[sex];
+    if (cached != null) return cached;
+
+    final pair = _anatomy[sex];
+    final anatomy = pair != null
+        ? AnatomyParser.parse(headerJson: pair.json, binary: pair.bin)
+        : await super.loadAnatomy(sex);
+    _anatomyCache[sex] = anatomy;
+    return anatomy;
   }
 }
