@@ -35,6 +35,7 @@ Works across **iOS, Android, macOS, Windows, Linux, and Web**.
   - `Canvas.drawVertices` + `ImageShader` grayscale skin modulation + 3-lamp studio lighting + O(N) band-interleaved depth sorting with per-run vertex compaction behind an internal `ExerciseRenderer` interface.
   - Muscle-group highlighting/isolation, geodesic mistake-region highlights, and ray-triangle tap-to-pick muscle hit testing.
   - `ExercisePlayer3D` widget & `ExercisePlayerController`, respecting `MediaQuery.disableAnimations`.
+  - `MuscleMap3D` widget & `MuscleMapController` for standalone full-body workout muscle heatmaps and interactive muscle selection.
 
 ## Quick Start
 
@@ -105,12 +106,44 @@ try {
 }
 ```
 
+### Full-Body Muscle Map (`MuscleMap3D`)
+
+Render a standing male or female 3D body highlighting normalized workout muscle activations (`[0.0, 1.0]`):
+
+```dart
+final muscleMapController = MuscleMapController();
+
+// Declarative selection via selectedMuscle (or pass controller for
+// imperative showFront() / showBack() / resetCamera() / selectMuscle()):
+MuscleMap3D(
+  dataSource: dataSource,
+  sex: ExerciseSex.male,
+  muscleActivations: const {
+    'Chest': 0.95,
+    'Front Delts': 0.72,
+    'Triceps': 0.65,
+    'Lats': 0.85,
+    'Quads': 0.80,
+  },
+  selectedMuscle: selectedMuscle,
+  onMuscleSelected: (muscle) {
+    debugPrint('Tapped muscle: $muscle');
+  },
+);
+
+// Imperative camera presets & selection when passing controller:
+// muscleMapController.showFront();
+// muscleMapController.showBack();
+// muscleMapController.resetCamera();
+```
+
 ### Example App (Remote & Local Modes)
 
-The [`example/`](example/lib/main.dart) app includes live 3D preview thumbnails and an in-app **Remote / Local** switcher:
+The [`example/`](example/lib/main.dart) app includes an **Exercises / Muscle Map** view switcher, live 3D preview thumbnails, and an in-app **Remote / Local** switcher:
+- **Exercises & Muscle Map Tabs** switch between animated exercise playback (`ExercisePlayer3D`) and a full-body workout activation heatmap (`MuscleMap3D`) with Front/Back/Reset camera controls and synced muscle chips.
 - **Live 3D Preview Thumbnails** render lazily in the desktop `ExerciseBrowser` and compact mobile selector via `ExerciseThumbnailRenderer`, backed by a bounded in-memory LRU cache (`ExerciseThumbnailCache`).
 - **Remote** streams from the companion dataset repo ([`lerpof/exercise_player_3d_data`](https://github.com/lerpof/exercise_player_3d_data)), or a custom `--dart-define=EXERCISE_BASE_URL=...` (plus optional `--dart-define=EXERCISE_CACHE_DIR=...`).
-- **Local** loads a bundled 3-exercise subset via `AssetExerciseDataSource` (`barbell-bench-press`, `push-up`, `dumbbell-curl`), or reads a local directory via `FileExerciseDataSource` when passed `--dart-define=EXERCISE_DATA_DIR=/path/to/data` on non-web platforms.
+- **Local** loads a bundled 3-exercise subset plus standing anatomy maps via `AssetExerciseDataSource` (`barbell-bench-press`, `push-up`, `dumbbell-curl`, `anatomy/{male,female}.{json,bin}`), or reads a local directory via `FileExerciseDataSource` when passed `--dart-define=EXERCISE_DATA_DIR=/path/to/data` on non-web platforms.
 
 ## Dataset & Assets (Local or Remote)
 

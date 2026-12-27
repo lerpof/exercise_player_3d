@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -25,6 +26,7 @@ class _SpyDataSource extends MemoryExerciseDataSource {
     required super.rigs,
     required super.equipment,
     required super.skins,
+    super.anatomy,
     this.failCatalog = false,
   });
 
@@ -651,6 +653,188 @@ void main() {
           ),
           findsNWidgets(2),
         );
+      },
+    );
+  });
+
+  group('ExercisePlayerExampleApp Muscle Map tab', () {
+    ({String json, Uint8List bin}) buildStandingTestRig() {
+      const vertices = <List<double>>[
+        // Triangle 0 (front, z = +0.2)
+        [-0.3, 0.5, 0.2],
+        [0.3, 0.5, 0.2],
+        [0.0, 1.3, 0.2],
+        // Triangle 1 (back, z = -0.2)
+        [-0.3, 0.5, -0.2],
+        [0.3, 0.5, -0.2],
+        [0.0, 1.3, -0.2],
+      ];
+      const triIndices = <int>[0, 1, 2, 3, 4, 5];
+      final vertCount = vertices.length;
+      final weld = Uint16List.fromList(List<int>.generate(vertCount, (i) => i));
+      final uv = Uint16List(vertCount * 2);
+      final indices = Uint16List.fromList(triIndices);
+      final spans = Uint8List.fromList(List<int>.filled(vertCount, 1));
+      final bones = Uint8List(vertCount);
+      final bind = Float32List(vertCount * 4);
+      for (var i = 0; i < vertCount; i++) {
+        bind[i * 4] = vertices[i][0];
+        bind[i * 4 + 1] = vertices[i][1];
+        bind[i * 4 + 2] = vertices[i][2];
+        bind[i * 4 + 3] = 1.0;
+      }
+
+      final builder = BytesBuilder();
+      final layout = <String, List<int>>{};
+      void addSection(String name, TypedData data, {int align = 4}) {
+        final rem = builder.length % align;
+        if (rem != 0) builder.add(Uint8List(align - rem));
+        final offset = builder.length;
+        final raw =
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        builder.add(raw);
+        layout[name] = [offset, raw.length];
+      }
+
+      addSection('weld', weld, align: 2);
+      addSection('uv', uv, align: 2);
+      addSection('indices', indices, align: 2);
+      addSection('spans', spans, align: 1);
+      addSection('bones', bones, align: 1);
+      addSection('bind', bind);
+
+      return (
+        json: jsonEncode({
+          'layout': layout,
+          'joints': ['pelvis'],
+          'counts': [triIndices.length],
+          'colors': [0xBDC6C7],
+        }),
+        bin: builder.toBytes(),
+      );
+    }
+
+    _SpyDataSource createAnatomySpySource(List<Exercise> catalog) {
+      final standingRig = buildStandingTestRig();
+      final encodedAnatomy = AnatomyParser.encode(
+        BodyAnatomy(
+          rig: 'body-palm-flat-male',
+          muscles: const ['Chest', 'Upper Back'],
+          counts: const [1, 1],
+          faces: Uint16List.fromList([0, 1]),
+        ),
+      );
+      final anatomyPair = (
+        json: encodedAnatomy.headerJson,
+        bin: encodedAnatomy.binary,
+      );
+      return _SpyDataSource(
+        catalog: catalog,
+        clips: {
+          for (final ex in catalog) '${ex.id}-male': synClip,
+        },
+        rigs: {
+          'body-grip-male': (json: synRig.json, bin: synRig.bin),
+          'body-palm-flat-male': standingRig,
+        },
+        equipment: {'bar-heavy': synEq},
+        skins: {ExerciseSex.male: Uint8List(0)},
+        anatomy: {ExerciseSex.male: anatomyPair},
+      );
+    }
+
+    testWidgets(
+      'switches to Muscle Map tab, syncs chip & 3D tap selection, and supports Front/Back/Reset controls',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final catalog = [
+          makeExercise('barbell-bench-press', 'Barbell Bench Press'),
+        ];
+
+        await tester.pumpWidget(
+          ExercisePlayerExampleApp(
+            dataSourceFactory: (_) => createAnatomySpySource(catalog),
+          ),
+        );
+        await settleFrames(tester);
+
+        expect(find.byType(ExercisePlayer3D), findsOneWidget);
+        expect(find.byType(MuscleMap3D), findsNothing);
+
+        // Switch to Muscle Map tab.
+        await tester.tap(find.text('Muscle Map'));
+        await settleFrames(tester);
+
+        expect(find.byType(MuscleMap3D), findsOneWidget);
+        expect(find.byType(ExercisePlayer3D), findsNothing);
+        expect(
+          find.text('Tap a muscle or chip to inspect'),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(ChoiceChip, 'Chest 95%'), findsOneWidget);
+        expect(
+          find.widgetWithText(ChoiceChip, 'Front Delts 72%'),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(ChoiceChip, 'Calves 35%'), findsOneWidget);
+
+        // Tapping a muscle chip updates readout and controller selection.
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Chest 95%'));
+        await tester.pump();
+        expect(find.text('Selected: Chest (95%)'), findsOneWidget);
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.widgetWithText(ChoiceChip, 'Chest 95%'),
+              )
+              .selected,
+          isTrue,
+        );
+
+        // Tapping the selected chip again clears selection.
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Chest 95%'));
+        await tester.pump();
+        expect(
+          find.text('Tap a muscle or chip to inspect'),
+          findsOneWidget,
+        );
+
+        // Tapping the front 3D mesh selects Chest and syncs chip state.
+        await tester.tap(find.byType(MuscleMap3D));
+        await tester.pump();
+        expect(find.text('Selected: Chest (95%)'), findsOneWidget);
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.widgetWithText(ChoiceChip, 'Chest 95%'),
+              )
+              .selected,
+          isTrue,
+        );
+
+        // Front / Back / Reset camera buttons work without errors, and tapping
+        // the back mesh picks an unworked muscle ('Upper Back' -> 0%).
+        await tester.tap(find.text('Back'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byType(MuscleMap3D));
+        await tester.pump();
+        expect(find.text('Selected: Upper Back (0%)'), findsOneWidget);
+
+        await tester.tap(find.text('Front'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Reset'));
+        await tester.pumpAndSettle();
+
+        // Switching back to Exercises tab restores ExercisePlayer3D.
+        await tester.tap(find.text('Exercises'));
+        await settleFrames(tester);
+        expect(find.byType(ExercisePlayer3D), findsOneWidget);
+        expect(find.byType(MuscleMap3D), findsNothing);
       },
     );
   });

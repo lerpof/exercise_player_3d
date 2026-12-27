@@ -25,9 +25,14 @@ data/
 │   ├── <equipment-name>.json     # Equipment mesh header
 │   ├── <equipment-name>.bin      # Equipment geometry buffer
 │   └── gym3d-LICENSE.txt         # Included whenever any gym-* equipment is present
-└── skins/
-    ├── male.jpg                  # Grayscale male skin texture
-    └── female.jpg                # Grayscale female skin texture
+├── skins/
+│   ├── male.jpg                  # Grayscale male skin texture
+│   └── female.jpg                # Grayscale female skin texture
+└── anatomy/                      # Optional precomputed full-body muscle maps for MuscleMap3D
+    ├── male.json                 # Male muscle metadata & faces layout header
+    ├── male.bin                  # Little-endian uint16 rig triangle indices per muscle
+    ├── female.json               # Female muscle metadata & faces layout header
+    └── female.bin                # Little-endian uint16 rig triangle indices per muscle
 ```
 
 Each `ExerciseDataSource` expects this structure relative to its root URL, asset prefix, or directory.
@@ -185,7 +190,7 @@ dart run exercise_player_3d:dataset fetch \
   --out assets/exercises
 ```
 
-Pass `--sex male` or `--sex female` (default: `both`) to further reduce bundle size. The CLI parses each clip's `TTF1` header and automatically downloads only the referenced `rigs/`, `equipment/`, `skins/`, a filtered `catalog.json`, `LICENSE`, and `equipment/gym3d-LICENSE.txt` (whenever any `gym-*` equipment is used).
+Pass `--sex male` or `--sex female` (default: `both`) to further reduce bundle size, and `--anatomy` to also bundle `anatomy/<sex>.{json,bin}` (and `body-palm-flat-<sex>` rigs) for `MuscleMap3D`. The CLI parses each clip's `TTF1` header and automatically downloads only the referenced `rigs/`, `equipment/`, `skins/`, a filtered `catalog.json`, `LICENSE`, and `equipment/gym3d-LICENSE.txt` (whenever any `gym-*` equipment is used).
 
 ### 2. Declare asset directories in `pubspec.yaml`
 
@@ -199,6 +204,7 @@ flutter:
     - assets/exercises/rigs/
     - assets/exercises/equipment/
     - assets/exercises/skins/
+    - assets/exercises/anatomy/ # Optional, when bundling precomputed anatomy maps
 ```
 
 ### 3. Instantiate `AssetExerciseDataSource`
@@ -224,6 +230,46 @@ final dataSource = FileExerciseDataSource(Directory('/path/to/data'));
 ```
 
 Constructor signature: `FileExerciseDataSource(Directory rootDirectory, {bool verifyRigHash = true})`.
+
+---
+
+## Anatomy Map Assets (`MuscleMap3D`)
+
+`MuscleMap3D` uses an optional `anatomy/<sex>.{json,bin}` pair (`BodyAnatomy`) to map all 22 canonical muscle names (`ExerciseMuscle.name`) to triangle indices on the standing body rig without loading individual exercise clips.
+
+### Schema (`anatomy/<sex>.{json,bin}`)
+
+- **`anatomy/<sex>.json`**
+  - `rig` (`String`): Target standing rig name (defaults to `body-palm-flat-<sex>`).
+  - `muscles` (`List<String>`): Canonically sorted muscle names matching `ExerciseMuscle.name`.
+  - `counts` (`List<int>`): Triangle count per entry in `muscles` (`sum(counts) == faces.length`). Boundary triangles shared by adjacent muscles are preserved in each covering muscle's slice so every muscle retains an unclipped silhouette.
+  - `layout.faces` (`[offset, byteLength]`): Byte slice within `anatomy/<sex>.bin`.
+- **`anatomy/<sex>.bin`**
+  - Little-endian `uint16` array of triangle indices into `rig.indices` (~46–52 KB per sex).
+
+### Generating with the Dataset CLI
+
+Build `anatomy/{male,female}.{json,bin}` locally from an existing dataset directory's `catalog.json` and `clips/`:
+
+```bash
+dart run exercise_player_3d:dataset build-anatomy \
+  --dir ./data \
+  --sex both \
+  --rig-prefix body-palm-flat
+```
+
+Pass `--force` to overwrite existing `anatomy/` files. You can also pass `--anatomy` to `dataset fetch` to download `anatomy/<sex>.{json,bin}` when present on the remote mirror or synthesize them locally from fetched clips (`fetch --all` does this automatically when remote `anatomy/` files are absent):
+
+```bash
+dart run exercise_player_3d:dataset fetch \
+  --exercises barbell-bench-press,push-up,dumbbell-curl \
+  --out assets/exercises \
+  --anatomy
+```
+
+### Runtime Clip-Derivation Fallback
+
+If `anatomy/<sex>.{json,bin}` is omitted from a local bundle, filesystem directory, or remote host, `ExerciseDataSource.loadAnatomy` automatically falls back to deriving `BodyAnatomy` at runtime: it runs a greedy set-cover over `catalog.json`, loads only the minimal covering clips (~6 clips for all 22 muscles), and merges their face groups via `AnatomyParser.deriveFromFaceGroups` (falling back to `body-grip-<sex>` if `body-palm-flat-<sex>` is absent). Bundling or hosting `anatomy/{male,female}.{json,bin}` eliminates that startup download/parse overhead.
 
 ### Running the example app against a local directory
 
