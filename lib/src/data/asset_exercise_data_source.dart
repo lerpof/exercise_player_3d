@@ -1,8 +1,10 @@
 import 'package:exercise_player_3d/src/data/exercise_data_source.dart';
+import 'package:exercise_player_3d/src/format/anatomy_parser.dart';
 import 'package:exercise_player_3d/src/format/catalog_parser.dart';
 import 'package:exercise_player_3d/src/format/equipment_parser.dart';
 import 'package:exercise_player_3d/src/format/rig_parser.dart';
 import 'package:exercise_player_3d/src/format/ttf1_parser.dart';
+import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:exercise_player_3d/src/models/exercise.dart';
 import 'package:exercise_player_3d/src/models/exercise_clip.dart';
 import 'package:exercise_player_3d/src/models/exercise_equipment.dart';
@@ -31,6 +33,7 @@ class AssetExerciseDataSource extends ExerciseDataSource {
   final Map<String, ExerciseRig> _rigCache = {};
   final Map<String, ExerciseEquipment> _equipmentCache = {};
   final Map<ExerciseSex, Uint8List> _skinCache = {};
+  final Map<ExerciseSex, BodyAnatomy> _anatomyCache = {};
 
   String _key(String relative) => prefix.isEmpty
       ? relative
@@ -102,5 +105,26 @@ class AssetExerciseDataSource extends ExerciseDataSource {
     final bytes = await _loadBytes('skins/${sex.key}.jpg');
     _skinCache[sex] = bytes;
     return bytes;
+  }
+
+  @override
+  Future<BodyAnatomy> loadAnatomy(ExerciseSex sex) async {
+    final cached = _anatomyCache[sex];
+    if (cached != null) return cached;
+
+    final String jsonStr;
+    final Uint8List binBytes;
+    try {
+      jsonStr = await _loadString('anatomy/${sex.key}.json');
+      binBytes = await _loadBytes('anatomy/${sex.key}.bin');
+    } on ExerciseDataException {
+      final fallback = await super.loadAnatomy(sex);
+      _anatomyCache[sex] = fallback;
+      return fallback;
+    }
+
+    final anatomy = AnatomyParser.parse(headerJson: jsonStr, binary: binBytes);
+    _anatomyCache[sex] = anatomy;
+    return anatomy;
   }
 }
