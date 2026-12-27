@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:exercise_player_3d/src/format/anatomy_parser.dart';
+import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
@@ -66,6 +68,7 @@ class FetchOptions {
     required this.outDir,
     required this.baseUrl,
     required this.force,
+    this.includeAnatomy = false,
     this.showHelp = false,
   });
 
@@ -81,6 +84,7 @@ class FetchOptions {
     String? outDir;
     var baseUrl = defaultBaseUrl;
     var force = false;
+    var includeAnatomy = false;
 
     for (var i = 0; i < args.length; i++) {
       final raw = args[i];
@@ -133,6 +137,9 @@ class FetchOptions {
         case '--force':
           _rejectInline(flag, parsedFlag.inlineValue);
           force = true;
+        case '--anatomy':
+          _rejectInline(flag, parsedFlag.inlineValue);
+          includeAnatomy = true;
         default:
           throw FormatException(
             flag.startsWith('-')
@@ -163,6 +170,7 @@ class FetchOptions {
       outDir: outDir,
       baseUrl: _normalizeBaseUri(Uri.parse(baseUrl)).toString(),
       force: force,
+      includeAnatomy: includeAnatomy,
     );
   }
 
@@ -182,6 +190,7 @@ Options:
   --sex <male|female|both>    Anatomical variants to fetch (default: both)
   --out <dir>                 Output dataset directory (required)
   --base-url <url>            Dataset base URL (default: $defaultBaseUrl)
+  --anatomy                   Include anatomy/<sex>.{json,bin} (download or derive locally)
   --force                     Re-download and overwrite existing files
   -h, --help                  Show this help text and exit
 ''';
@@ -202,6 +211,116 @@ Options:
   final String baseUrl;
 
   /// Whether to re-download existing files.
+  final bool force;
+
+  /// Whether `--anatomy` was requested to synthesize anatomy maps if absent remotely.
+  final bool includeAnatomy;
+
+  /// Whether `--help` / `-h` was requested.
+  final bool showHelp;
+}
+
+/// Parsed options for the `build-anatomy` subcommand.
+class BuildAnatomyOptions {
+  /// Creates [BuildAnatomyOptions].
+  const BuildAnatomyOptions({
+    required this.dir,
+    required this.sex,
+    required this.rigPrefix,
+    required this.force,
+    this.showHelp = false,
+  });
+
+  /// Parses CLI [args] for `build-anatomy`.
+  ///
+  /// Throws [FormatException] on unknown flags or missing/invalid values.
+  factory BuildAnatomyOptions.parse(List<String> args) {
+    String? dir;
+    var sex = DatasetSex.both;
+    var rigPrefix = defaultRigPrefix;
+    var force = false;
+
+    for (var i = 0; i < args.length; i++) {
+      final raw = args[i];
+      if (raw == '--help' || raw == '-h') {
+        return const BuildAnatomyOptions(
+          dir: '',
+          sex: DatasetSex.both,
+          rigPrefix: defaultRigPrefix,
+          force: false,
+          showHelp: true,
+        );
+      }
+
+      final parsedFlag = _splitFlag(raw);
+      final flag = parsedFlag.flag;
+      String takeValue() => _takeFlagValue(args, i, parsedFlag, () => i++);
+
+      switch (flag) {
+        case '--dir':
+          final value = takeValue().trim();
+          if (value.isEmpty) {
+            throw const FormatException(
+              'Invalid --dir value: directory path must not be empty.',
+            );
+          }
+          dir = value;
+        case '--sex':
+          sex = _parseEnum(takeValue(), DatasetSex.values, '--sex');
+        case '--rig-prefix':
+          final value = takeValue().trim();
+          rigPrefix = _validateSafeId(value, '--rig-prefix');
+        case '--force':
+          _rejectInline(flag, parsedFlag.inlineValue);
+          force = true;
+        default:
+          throw FormatException(
+            flag.startsWith('-')
+                ? 'Unknown option: $flag'
+                : 'Unexpected positional argument: $raw',
+          );
+      }
+    }
+
+    if (dir == null) {
+      throw const FormatException(
+        'Missing required option: --dir <dataset-dir>.',
+      );
+    }
+
+    return BuildAnatomyOptions(
+      dir: dir,
+      sex: sex,
+      rigPrefix: rigPrefix,
+      force: force,
+    );
+  }
+
+  /// Default standing rig prefix used for derived [BodyAnatomy.rig] names.
+  static const String defaultRigPrefix = 'body-palm-flat';
+
+  /// Usage text for `build-anatomy --help`.
+  static const String usage = '''
+Usage: dart run exercise_player_3d:dataset build-anatomy [options]
+
+Options:
+  --dir <dataset-dir>         Local dataset directory containing catalog.json and clips/ (required)
+  --sex <male|female|both>    Anatomical variants to build (default: both)
+  --rig-prefix <prefix>       Target standing rig prefix (default: $defaultRigPrefix)
+  --force                     Overwrite existing anatomy/<sex>.{json,bin} files
+  -h, --help                  Show this help text and exit
+''';
+
+  /// Local dataset directory.
+  final String dir;
+
+  /// Sex variant selection.
+  final DatasetSex sex;
+
+  /// Standing rig prefix (`<rigPrefix>-<sex>`).
+  final String rigPrefix;
+
+  /// Whether to overwrite existing anatomy files.
   final bool force;
 
   /// Whether `--help` / `-h` was requested.
@@ -388,8 +507,9 @@ const String datasetCliUsage = '''
 Usage: dart run exercise_player_3d:dataset <command> [options]
 
 Commands:
-  fetch     Download a full or subset TTF1 dataset with resolved dependencies
-  upload    Sync a local dataset directory to S3, Cloudflare R2, GCS, or Firebase Storage
+  fetch          Download a full or subset TTF1 dataset with resolved dependencies
+  build-anatomy  Generate anatomy/<sex>.{json,bin} locally from clips and catalog.json
+  upload         Sync a local dataset directory to S3, Cloudflare R2, GCS, or Firebase Storage
 
 Run "dart run exercise_player_3d:dataset <command> --help" for command options.
 ''';
@@ -452,6 +572,27 @@ Future<int> runDatasetCli(
           client.close();
         }
       }
+
+    case 'build-anatomy':
+      final BuildAnatomyOptions options;
+      try {
+        options = BuildAnatomyOptions.parse(subArgs);
+      } on FormatException catch (e) {
+        errSink
+          ..writeln('Error: ${e.message}')
+          ..writeln()
+          ..writeln(BuildAnatomyOptions.usage);
+        return 64;
+      }
+      if (options.showHelp) {
+        outSink.writeln(BuildAnatomyOptions.usage);
+        return 0;
+      }
+      return _runBuildAnatomy(
+        options,
+        out: outSink,
+        err: errSink,
+      );
 
     case 'upload':
       final UploadOptions options;
@@ -540,6 +681,9 @@ Future<int> _runFetch(
   final sexes = options.sex.keys;
   final requiredRigs = <String>{};
   final requiredEquipment = <String>{};
+  final shouldSynthesizeAnatomy = options.includeAnatomy || options.fetchAll;
+  final clipFaceGroupsBySex = <String,
+      List<({List<String> muscleNames, List<int> counts, Uint16List faces})>>{};
   var tempCounter = 0;
 
   Future<Uint8List?> ensureAsset(
@@ -555,6 +699,29 @@ Future<int> _runFetch(
     return bytes;
   }
 
+  Future<bool> tryFetchAssetPair(String jsonRel, String binRel) async {
+    final jsonTarget = _resolveRelativeFile(outRoot, jsonRel);
+    final binTarget = _resolveRelativeFile(outRoot, binRel);
+    if (!options.force && jsonTarget.existsSync() && binTarget.existsSync()) {
+      return true;
+    }
+    final jsonResponse = await _tryHttpGet(client, baseUri.resolve(jsonRel));
+    if (jsonResponse == null ||
+        jsonResponse.statusCode < 200 ||
+        jsonResponse.statusCode >= 300) {
+      return false;
+    }
+    final binResponse = await _tryHttpGet(client, baseUri.resolve(binRel));
+    if (binResponse == null ||
+        binResponse.statusCode < 200 ||
+        binResponse.statusCode >= 300) {
+      return false;
+    }
+    await _writeAtomically(jsonTarget, jsonResponse.bodyBytes, tempCounter++);
+    await _writeAtomically(binTarget, binResponse.bodyBytes, tempCounter++);
+    return true;
+  }
+
   try {
     for (final entry in selectedEntries) {
       final id = entry['id']! as String;
@@ -566,12 +733,35 @@ Future<int> _runFetch(
         final deps = _parseTtf1Dependencies(clipBytes, 'clips/$id-$sex.bin');
         requiredRigs.add(deps.rig);
         requiredEquipment.addAll(deps.equipmentNames);
+        if (shouldSynthesizeAnatomy) {
+          final muscleFaces =
+              _parseTtf1MuscleFaces(clipBytes, 'clips/$id-$sex.bin');
+          clipFaceGroupsBySex.putIfAbsent(sex, () => []).add(
+            (
+              muscleNames: _extractCatalogMuscleNames(entry),
+              counts: muscleFaces.counts,
+              faces: muscleFaces.faces,
+            ),
+          );
+        }
       }
     }
 
     for (final rig in requiredRigs) {
       await ensureAsset('rigs/$rig.json');
       await ensureAsset('rigs/$rig.bin');
+    }
+
+    if (options.includeAnatomy) {
+      for (final sex in sexes) {
+        final standingRig = '${BuildAnatomyOptions.defaultRigPrefix}-$sex';
+        if (!requiredRigs.contains(standingRig)) {
+          await tryFetchAssetPair(
+            'rigs/$standingRig.json',
+            'rigs/$standingRig.bin',
+          );
+        }
+      }
     }
 
     for (final eq in requiredEquipment) {
@@ -581,6 +771,29 @@ Future<int> _runFetch(
 
     for (final sex in sexes) {
       await ensureAsset('skins/$sex.jpg');
+    }
+
+    for (final sex in sexes) {
+      final jsonRel = 'anatomy/$sex.json';
+      final binRel = 'anatomy/$sex.bin';
+      final fetched = await tryFetchAssetPair(jsonRel, binRel);
+      if (!fetched && shouldSynthesizeAnatomy) {
+        final anatomy = AnatomyParser.deriveFromFaceGroups(
+          rig: '${BuildAnatomyOptions.defaultRigPrefix}-$sex',
+          clips: clipFaceGroupsBySex[sex] ?? const [],
+        );
+        final encoded = AnatomyParser.encode(anatomy);
+        await _writeAtomically(
+          _resolveRelativeFile(outRoot, jsonRel),
+          Uint8List.fromList(utf8.encode('${encoded.headerJson}\n')),
+          tempCounter++,
+        );
+        await _writeAtomically(
+          _resolveRelativeFile(outRoot, binRel),
+          encoded.binary,
+          tempCounter++,
+        );
+      }
     }
 
     if (requiredEquipment.any((name) => name.startsWith('gym-'))) {
@@ -625,6 +838,127 @@ Future<int> _runFetch(
     '(${sexes.join(', ')}), ${requiredRigs.length} rig(s), '
     '${requiredEquipment.length} equipment asset(s) to ${options.outDir}.',
   );
+  return 0;
+}
+
+Future<int> _runBuildAnatomy(
+  BuildAnatomyOptions options, {
+  required StringSink out,
+  required StringSink err,
+}) async {
+  final dir = Directory(options.dir);
+  if (!dir.existsSync()) {
+    err.writeln('Error: Dataset directory does not exist: ${options.dir}');
+    return 1;
+  }
+  final catalogFile = File(p.join(options.dir, 'catalog.json'));
+  if (!catalogFile.existsSync()) {
+    err.writeln(
+      'Error: Missing catalog.json in ${options.dir}. '
+      'Run "fetch" first or point --dir to a valid dataset directory.',
+    );
+    return 1;
+  }
+
+  final List<Map<String, Object?>> catalogEntries;
+  try {
+    catalogEntries = _parseCatalogEntries(await catalogFile.readAsBytes());
+  } on FormatException catch (e) {
+    err.writeln('Error: Invalid catalog.json: ${e.message}');
+    return 1;
+  } on FileSystemException catch (e) {
+    err.writeln('Error: ${e.message}');
+    return 1;
+  }
+
+  var builtCount = 0;
+  var skippedCount = 0;
+  var tempCounter = 0;
+
+  try {
+    for (final sex in options.sex.keys) {
+      final jsonTarget = _resolveRelativeFile(dir, 'anatomy/$sex.json');
+      final binTarget = _resolveRelativeFile(dir, 'anatomy/$sex.bin');
+      if (!options.force && jsonTarget.existsSync() && binTarget.existsSync()) {
+        out.writeln(
+          'Skipped anatomy/$sex.{json,bin} '
+          '(already exists; pass --force to overwrite).',
+        );
+        skippedCount++;
+        continue;
+      }
+
+      final clipGroups = <({
+        List<String> muscleNames,
+        List<int> counts,
+        Uint16List faces,
+      })>[];
+
+      for (final entry in catalogEntries) {
+        final id = entry['id']! as String;
+        final relClip = 'clips/$id-$sex.bin';
+        final clipFile = _resolveRelativeFile(dir, relClip);
+        if (!clipFile.existsSync()) {
+          continue;
+        }
+        final clipBytes = await clipFile.readAsBytes();
+        final muscleFaces = _parseTtf1MuscleFaces(clipBytes, relClip);
+        clipGroups.add(
+          (
+            muscleNames: _extractCatalogMuscleNames(entry),
+            counts: muscleFaces.counts,
+            faces: muscleFaces.faces,
+          ),
+        );
+      }
+
+      if (clipGroups.isEmpty) {
+        if (options.sex != DatasetSex.both) {
+          err.writeln(
+            'Error: No clips found for sex "$sex" in ${p.join(options.dir, 'clips')}.',
+          );
+          return 1;
+        }
+        out.writeln(
+          'No clips found for $sex; skipping anatomy/$sex.{json,bin}.',
+        );
+        continue;
+      }
+
+      final anatomy = AnatomyParser.deriveFromFaceGroups(
+        rig: '${options.rigPrefix}-$sex',
+        clips: clipGroups,
+      );
+      final encoded = AnatomyParser.encode(anatomy);
+      await _writeAtomically(
+        jsonTarget,
+        Uint8List.fromList(utf8.encode('${encoded.headerJson}\n')),
+        tempCounter++,
+      );
+      await _writeAtomically(binTarget, encoded.binary, tempCounter++);
+      builtCount++;
+
+      out.writeln(
+        'Built anatomy/$sex.{json,bin}: ${anatomy.muscles.length} muscle(s), '
+        '${anatomy.faces.length} triangle entry(s), rig: ${anatomy.rig} '
+        '(from ${clipGroups.length} clip(s)).',
+      );
+    }
+  } on FormatException catch (e) {
+    err.writeln('Error: ${e.message}');
+    return 1;
+  } on FileSystemException catch (e) {
+    err.writeln('Error: ${e.message}');
+    return 1;
+  }
+
+  if (builtCount == 0 && skippedCount == 0) {
+    err.writeln(
+      'Error: No clips found in ${p.join(options.dir, 'clips')}.',
+    );
+    return 1;
+  }
+
   return 0;
 }
 
@@ -774,7 +1108,7 @@ String _missingBinaryMessage(String executable, ProcessException error) {
   return 'Error: Required CLI "$executable" was not found (${error.message}). $installHint';
 }
 
-({String rig, Set<String> equipmentNames}) _parseTtf1Dependencies(
+({Map<String, Object?> header, int payloadOffset}) _parseTtf1Header(
   Uint8List bytes,
   String label,
 ) {
@@ -800,6 +1134,14 @@ String _missingBinaryMessage(String executable, ProcessException error) {
   if (decoded is! Map<String, Object?>) {
     throw FormatException('TTF1 header in $label must be a JSON object');
   }
+  return (header: decoded, payloadOffset: payloadOffset);
+}
+
+({String rig, Set<String> equipmentNames}) _parseTtf1Dependencies(
+  Uint8List bytes,
+  String label,
+) {
+  final decoded = _parseTtf1Header(bytes, label).header;
   final rig = decoded['rig'];
   if (rig is! String || rig.isEmpty) {
     throw FormatException('TTF1 header in $label missing required rig name');
@@ -831,6 +1173,103 @@ String _missingBinaryMessage(String executable, ProcessException error) {
   }
 
   return (rig: rig, equipmentNames: equipment);
+}
+
+({List<int> counts, Uint16List faces}) _parseTtf1MuscleFaces(
+  Uint8List bytes,
+  String label,
+) {
+  final (:header, :payloadOffset) = _parseTtf1Header(bytes, label);
+  final rawCounts = header['counts'];
+  if (rawCounts is! List<Object?>) {
+    throw FormatException(
+      'TTF1 header in $label missing integer list "counts"',
+    );
+  }
+  final counts = <int>[];
+  for (final item in rawCounts) {
+    if (item is! int || item < 0) {
+      throw FormatException(
+        'Invalid "counts" entry in TTF1 header of $label: expected non-negative integer',
+      );
+    }
+    counts.add(item);
+  }
+
+  final rawLayout = header['layout'];
+  if (rawLayout is! Map<String, Object?>) {
+    throw FormatException('TTF1 header in $label missing "layout" map');
+  }
+  final rawFaces = rawLayout['faces'];
+  if (rawFaces == null) {
+    return (counts: counts, faces: Uint16List(0));
+  }
+  if (rawFaces is! List<Object?> || rawFaces.length < 2) {
+    throw FormatException('Invalid "layout.faces" slice in $label');
+  }
+  final offset = rawFaces[0];
+  final byteLength = rawFaces[1];
+  if (offset is! int || byteLength is! int || offset < 0 || byteLength < 0) {
+    throw FormatException(
+      'Invalid "layout.faces" bounds in $label: must be non-negative integers',
+    );
+  }
+  if (byteLength.isOdd) {
+    throw FormatException(
+      'Invalid "layout.faces" byteLength ($byteLength) in $label: must be even',
+    );
+  }
+  final payloadLength = bytes.lengthInBytes - payloadOffset;
+  if (offset > payloadLength || byteLength > payloadLength - offset) {
+    throw FormatException(
+      'TTF1 "layout.faces" [$offset, $byteLength] exceeds payload length ($payloadLength) in $label',
+    );
+  }
+
+  final count = byteLength ~/ 2;
+  if (count == 0) {
+    return (counts: counts, faces: Uint16List(0));
+  }
+  final absoluteOffset = payloadOffset + offset;
+  final byteOffset = bytes.offsetInBytes + absoluteOffset;
+  if (Endian.host == Endian.little && byteOffset.isEven) {
+    return (
+      counts: counts,
+      faces: Uint16List.view(bytes.buffer, byteOffset, count),
+    );
+  }
+  final data = ByteData.sublistView(
+    bytes,
+    absoluteOffset,
+    absoluteOffset + byteLength,
+  );
+  final faces = Uint16List(count);
+  for (var i = 0; i < count; i++) {
+    faces[i] = data.getUint16(i * 2, Endian.little);
+  }
+  return (counts: counts, faces: faces);
+}
+
+List<String> _extractCatalogMuscleNames(Map<String, Object?> entry) {
+  final rawMuscles = entry['muscles'];
+  if (rawMuscles == null) {
+    return const <String>[];
+  }
+  if (rawMuscles is! List<Object?>) {
+    throw FormatException(
+      'Catalog entry "${entry['id']}" has non-list "muscles" field',
+    );
+  }
+  final names = <String>[];
+  for (final item in rawMuscles) {
+    if (item is! Map<String, Object?> || item['name'] is! String) {
+      throw FormatException(
+        'Catalog entry "${entry['id']}" has invalid muscle entry',
+      );
+    }
+    names.add(item['name']! as String);
+  }
+  return names;
 }
 
 List<Map<String, Object?>> _parseCatalogEntries(Uint8List bytes) {
