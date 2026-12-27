@@ -156,13 +156,9 @@ class SkinningEngine {
   SkinningEngine.restPose({
     required this.rig,
     required String rigName,
-    List<ClipShadow> shadows = const [
-      ClipShadow(x: 0, z: 0, radius: 0.38, opacity: 0.16),
-    ],
   }) : clip = _syntheticRestClip(
           rig: rig,
           rigName: rigName,
-          shadows: shadows,
         ) {
     _initRigRest(rigName);
     propJoints = const [];
@@ -682,7 +678,6 @@ class SkinningEngine {
   static ExerciseClip _syntheticRestClip({
     required ExerciseRig rig,
     required String rigName,
-    required List<ClipShadow> shadows,
   }) {
     return ExerciseClip(
       header: ClipHeader(
@@ -693,7 +688,9 @@ class SkinningEngine {
         paths: const {},
         counts: rig.header.counts,
         colors: rig.header.colors,
-        shadows: shadows,
+        shadows: const [
+          ClipShadow(x: 0, z: 0, radius: 0.38, opacity: 0.16),
+        ],
         layout: const {},
       ),
       payload: Uint8List(0),

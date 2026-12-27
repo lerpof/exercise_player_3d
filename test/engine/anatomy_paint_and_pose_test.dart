@@ -296,6 +296,19 @@ void main() {
         selectedMuscle: 'AlsoUnknown',
       );
       expect(wUnknownOnly.every((w) => w == 0.0), isTrue);
+
+      final baseline = PaintSolver.paintAnatomy(
+        skin: skin,
+        anatomy: anatomy,
+        activations: const {'Chest': 0.8},
+      );
+      final withUnknownSelection = PaintSolver.paintAnatomy(
+        skin: skin,
+        anatomy: anatomy,
+        activations: const {'Chest': 0.8},
+        selectedMuscle: 'UnknownMuscle',
+      );
+      expect(withUnknownSelection, orderedEquals(baseline));
     });
 
     test(

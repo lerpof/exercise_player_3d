@@ -549,5 +549,96 @@ void main() {
         throwsA(isA<ExerciseDataException>()),
       );
     });
+
+    test(
+        'rejects malicious rigName and anatomy.rig on FileExerciseDataSource and RemoteExerciseDataSource',
+        () async {
+      final rootDir =
+          await Directory.systemTemp.createTemp('ex3d_anatomy_trav_file_');
+      final cacheDir =
+          await Directory.systemTemp.createTemp('ex3d_anatomy_trav_remote_');
+      addTearDown(() async {
+        if (rootDir.existsSync()) await rootDir.delete(recursive: true);
+        if (cacheDir.existsSync()) await cacheDir.delete(recursive: true);
+      });
+
+      final anatomyDir = Directory(p.join(rootDir.path, 'anatomy'))
+        ..createSync(recursive: true);
+      await File(p.join(anatomyDir.path, 'male.json'))
+          .writeAsString(encodedMaleAnatomy.headerJson);
+      await File(p.join(anatomyDir.path, 'male.bin'))
+          .writeAsBytes(encodedMaleAnatomy.binary);
+
+      final fileDs = FileExerciseDataSource(rootDir);
+      final remoteDs = RemoteExerciseDataSource.baseUrl(
+        Uri.parse('https://cdn.example.com/data'),
+        cacheDir: cacheDir,
+        client: MockClient((request) async {
+          if (request.url.path == '/data/anatomy/male.json') {
+            return http.Response(encodedMaleAnatomy.headerJson, 200);
+          }
+          if (request.url.path == '/data/anatomy/male.bin') {
+            return http.Response.bytes(encodedMaleAnatomy.binary, 200);
+          }
+          return http.Response('Not Found', 404);
+        }),
+      );
+
+      for (final badRig in ['../evil', 'a/b', r'a\b', '../../escape']) {
+        await expectLater(
+          () => fileDs.loadMuscleMapScene(ExerciseSex.male, rigName: badRig),
+          throwsA(isA<ExerciseDataException>()),
+          reason: 'FileExerciseDataSource.loadMuscleMapScene("$badRig")',
+        );
+        await expectLater(
+          () => fileDs.loadRig(badRig),
+          throwsA(isA<ExerciseDataException>()),
+          reason: 'FileExerciseDataSource.loadRig("$badRig")',
+        );
+        await expectLater(
+          () => remoteDs.loadMuscleMapScene(ExerciseSex.male, rigName: badRig),
+          throwsA(isA<ExerciseDataException>()),
+          reason: 'RemoteExerciseDataSource.loadMuscleMapScene("$badRig")',
+        );
+        await expectLater(
+          () => remoteDs.loadRig(badRig),
+          throwsA(isA<ExerciseDataException>()),
+          reason: 'RemoteExerciseDataSource.loadRig("$badRig")',
+        );
+      }
+
+      // Also reject a malicious anatomy.rig returned by a custom loadAnatomy().
+      final maliciousAnatomyDs = _MaliciousAnatomyDataSource(
+        catalog: coverCatalog,
+        clips: coverClipsMale,
+        rigs: const {},
+        skins: {ExerciseSex.male: fakeSkin},
+        badRig: '../evil',
+      );
+      await expectLater(
+        () => maliciousAnatomyDs.loadMuscleMapScene(ExerciseSex.male),
+        throwsA(isA<ExerciseDataException>()),
+      );
+    });
   });
+}
+
+class _MaliciousAnatomyDataSource extends _BareDataSource {
+  _MaliciousAnatomyDataSource({
+    required super.catalog,
+    required super.clips,
+    required super.rigs,
+    required super.skins,
+    required this.badRig,
+  });
+
+  final String badRig;
+
+  @override
+  Future<BodyAnatomy> loadAnatomy(ExerciseSex sex) async => BodyAnatomy(
+        rig: badRig,
+        muscles: const [],
+        counts: const [],
+        faces: Uint16List(0),
+      );
 }

@@ -78,19 +78,23 @@ abstract final class PaintSolver {
     );
   }
 
+  static const double _unselectedDimFactor = 0.25;
+
   /// Computes smoothed per-skin-vertex highlight weights in `[0, 1]` from
   /// normalized muscle [activations] mapped onto [anatomy].
   ///
-  /// Finite activation values are clamped to `[0.0, 1.0]` (`NaN`, negative,
-  /// and non-finite values become `0.0`). When [selectedMuscle] is non-null,
-  /// that muscle renders at `1.0` while unselected worked muscles scale by
-  /// [unselectedDimFactor] clamped to `[0.0, 1.0]`.
+  /// [skin] must preserve `rig.indices` triangle order (as created by
+  /// [SkinningEngine.restPose]). Finite activation values are clamped to
+  /// `[0.0, 1.0]` (`NaN`, negative, and non-finite values become `0.0`). When
+  /// [selectedMuscle] matches a muscle in [anatomy], that muscle renders at
+  /// `1.0` while unselected worked muscles scale by `0.25`. When
+  /// [selectedMuscle] is `null` or not present in [anatomy], valid
+  /// [activations] render undimmed.
   static Float32List paintAnatomy({
     required SkinningEngine skin,
     required BodyAnatomy anatomy,
     required Map<String, double> activations,
     String? selectedMuscle,
-    double unselectedDimFactor = 0.25,
   }) {
     final vertCount = skin.spans.length;
     final hasValidSelection =
@@ -111,13 +115,12 @@ abstract final class PaintSolver {
     final triangles = skin.triangles;
     final triCount = triangles.length ~/ 3;
     final triLevel = Float32List(triCount);
-    final dim = _clampUnit(unselectedDimFactor);
-    final hasSelection = selectedMuscle != null;
 
     for (final name in anatomy.muscles) {
       final base = _clampUnit(activations[name]);
-      final t =
-          hasSelection ? (name == selectedMuscle ? 1.0 : base * dim) : base;
+      final t = hasValidSelection
+          ? (name == selectedMuscle ? 1.0 : base * _unselectedDimFactor)
+          : base;
       if (t <= 0.0) continue;
       final level = _inverseSmoothstep(t);
       final faces = anatomy.facesForMuscle(name);

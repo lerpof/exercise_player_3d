@@ -221,8 +221,11 @@ abstract class ExerciseDataSource {
     ExerciseSex sex, {
     String? rigName,
   }) async {
+    if (rigName != null) {
+      _validateRigName(rigName);
+    }
     final anatomy = await loadAnatomy(sex);
-    final targetRig = rigName ?? anatomy.rig;
+    final targetRig = rigName ?? _validateRigName(anatomy.rig);
     final rigFuture = _loadMuscleMapRig(
       sex,
       targetRig,
@@ -243,6 +246,14 @@ abstract class ExerciseDataSource {
       rigName: rigResult.rigName,
       skinBytes: skinBytes,
     );
+  }
+
+  static String _validateRigName(String rigName) {
+    try {
+      return AnatomyParser.validateRigName(rigName);
+    } on FormatException catch (e) {
+      throw ExerciseDataException(e.message, cause: e);
+    }
   }
 
   Future<({ExerciseRig rig, String rigName})> _loadMuscleMapRig(

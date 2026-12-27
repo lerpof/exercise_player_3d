@@ -140,6 +140,26 @@ class FileExerciseDataSource extends ExerciseDataSource {
     return anatomy;
   }
 
-  File _file(List<String> segments) =>
-      File(p.joinAll([rootDirectory.path, ...segments]));
+  File _file(List<String> segments) {
+    for (final segment in segments) {
+      if (segment.isEmpty ||
+          segment == '.' ||
+          segment == '..' ||
+          segment.contains('/') ||
+          segment.contains(r'\')) {
+        throw ExerciseDataException(
+          'Refusing to resolve path outside root directory: "$segment"',
+        );
+      }
+    }
+    final joined = p.joinAll([rootDirectory.path, ...segments]);
+    final rootAbs = p.normalize(p.absolute(rootDirectory.path));
+    final targetAbs = p.normalize(p.absolute(joined));
+    if (!p.isWithin(rootAbs, targetAbs)) {
+      throw ExerciseDataException(
+        'Refusing to resolve path outside root directory: "${segments.join('/')}"',
+      );
+    }
+    return File(targetAbs);
+  }
 }

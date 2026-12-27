@@ -31,6 +31,7 @@ void main() {
       final chestFaces = anatomy.facesForMuscle('Chest');
       expect(chestFaces, orderedEquals([2, 5, 8]));
       expect(chestFaces.offsetInBytes, faces.offsetInBytes);
+      expect(() => chestFaces[0] = 99, throwsUnsupportedError);
 
       final shoulderFaces = anatomy.facesForMuscle('Shoulders');
       expect(shoulderFaces, orderedEquals([5, 9]));
@@ -454,6 +455,46 @@ void main() {
       expect(anatomy.counts, orderedEquals([2, 1]));
       expect(anatomy.facesForMuscle('Biceps'), orderedEquals([15, 20]));
       expect(anatomy.facesForMuscle('Calves'), orderedEquals([4]));
+    });
+
+    test('throws FormatException on invalid or traversal rig names', () {
+      for (final badRig in ['../evil', 'a/b', r'a\b', '.hidden', 'foo..bar']) {
+        expect(
+          () => AnatomyParser.parse(
+            headerJson: jsonEncode({
+              'rig': badRig,
+              'muscles': <String>[],
+              'counts': <int>[],
+              'layout': {
+                'faces': [0, 0],
+              },
+            }),
+            binary: Uint8List(0),
+          ),
+          throwsA(isA<FormatException>()),
+          reason: 'parse should reject "$badRig"',
+        );
+        expect(
+          () => AnatomyParser.encode(
+            BodyAnatomy(
+              rig: badRig,
+              muscles: const [],
+              counts: const [],
+              faces: Uint16List(0),
+            ),
+          ),
+          throwsA(isA<FormatException>()),
+          reason: 'encode should reject "$badRig"',
+        );
+        expect(
+          () => AnatomyParser.deriveFromFaceGroups(
+            rig: badRig,
+            clips: const [],
+          ),
+          throwsA(isA<FormatException>()),
+          reason: 'deriveFromFaceGroups should reject "$badRig"',
+        );
+      }
     });
 
     test('throws FormatException on empty rig or negative clip count', () {

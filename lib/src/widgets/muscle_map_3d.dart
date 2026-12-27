@@ -146,6 +146,10 @@ class _MuscleMap3DState extends State<MuscleMap3D>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (_disableAnimations && _camera.isMoving) {
+      _camera.tick(1, autoOrbit: false);
+      _triggerRepaint();
+    }
     _ensureTickerRunning();
   }
 
@@ -153,7 +157,8 @@ class _MuscleMap3DState extends State<MuscleMap3D>
   void didUpdateWidget(covariant MuscleMap3D oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (oldWidget.controller != widget.controller) {
+    final controllerChanged = oldWidget.controller != widget.controller;
+    if (controllerChanged) {
       oldWidget.controller?.removeListener(_onControllerChanged);
       widget.controller?.addListener(_onControllerChanged);
       _lastCameraCommandVersion = widget.controller?.cameraCommandVersion ?? 0;
@@ -166,6 +171,26 @@ class _MuscleMap3DState extends State<MuscleMap3D>
     if (reloadNeeded) {
       unawaited(_loadScene());
       return;
+    }
+
+    if (controllerChanged &&
+        _skin != null &&
+        _assets != null &&
+        _error == null) {
+      final nextCtrl = widget.controller;
+      if (nextCtrl != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              widget.controller == nextCtrl &&
+              _assets != null &&
+              _error == null) {
+            nextCtrl.syncFromViewer(
+              isReady: true,
+              availableMuscles: _assets!.anatomy.muscles,
+            );
+          }
+        });
+      }
     }
 
     final paintNeeded = !_activationsEqual(
@@ -307,6 +332,11 @@ class _MuscleMap3DState extends State<MuscleMap3D>
       _ensureTickerRunning();
     } on Object catch (error, stackTrace) {
       if (!mounted || gen != _loadGeneration) return;
+      _skinImage?.dispose();
+      _skinImage = null;
+      _skin = null;
+      _assets = null;
+      _ensureTickerRunning();
       widget.controller?.syncFromViewer(
         isReady: false,
         availableMuscles: const [],
@@ -467,6 +497,7 @@ class _MuscleMap3DState extends State<MuscleMap3D>
   }
 
   void _onTapUp(TapUpDetails details) {
+    if (widget.onMuscleSelected == null) return;
     final skin = _skin;
     final anatomy = _assets?.anatomy;
     if (skin == null || anatomy == null || _viewportSize.isEmpty) return;
@@ -480,7 +511,7 @@ class _MuscleMap3DState extends State<MuscleMap3D>
       activations: widget.muscleActivations,
       selectedMuscle: _effectiveSelectedMuscle,
     );
-    widget.onMuscleSelected?.call(hitMuscle);
+    widget.onMuscleSelected!(hitMuscle);
   }
 
   static bool _activationsEqual(Map<String, double> a, Map<String, double> b) {

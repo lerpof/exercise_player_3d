@@ -723,6 +723,19 @@ Future<int> _runFetch(
   }
 
   try {
+    // Check remote/local anatomy first so clip face extraction and standing-rig
+    // fallback only run for sexes that still need local synthesis.
+    final sexesNeedingSynthesis = <String>{};
+    for (final sex in sexes) {
+      final fetched = await tryFetchAssetPair(
+        'anatomy/$sex.json',
+        'anatomy/$sex.bin',
+      );
+      if (!fetched && shouldSynthesizeAnatomy) {
+        sexesNeedingSynthesis.add(sex);
+      }
+    }
+
     for (final entry in selectedEntries) {
       final id = entry['id']! as String;
       for (final sex in sexes) {
@@ -733,16 +746,18 @@ Future<int> _runFetch(
         final deps = _parseTtf1Dependencies(clipBytes, 'clips/$id-$sex.bin');
         requiredRigs.add(deps.rig);
         requiredEquipment.addAll(deps.equipmentNames);
-        if (shouldSynthesizeAnatomy) {
+        if (sexesNeedingSynthesis.contains(sex)) {
           final muscleFaces =
               _parseTtf1MuscleFaces(clipBytes, 'clips/$id-$sex.bin');
-          clipFaceGroupsBySex.putIfAbsent(sex, () => []).add(
-            (
-              muscleNames: _extractCatalogMuscleNames(entry),
-              counts: muscleFaces.counts,
-              faces: muscleFaces.faces,
-            ),
-          );
+          if (muscleFaces.faces.isNotEmpty && muscleFaces.counts.length > 1) {
+            clipFaceGroupsBySex.putIfAbsent(sex, () => []).add(
+              (
+                muscleNames: _extractCatalogMuscleNames(entry),
+                counts: muscleFaces.counts,
+                faces: muscleFaces.faces,
+              ),
+            );
+          }
         }
       }
     }
@@ -752,15 +767,13 @@ Future<int> _runFetch(
       await ensureAsset('rigs/$rig.bin');
     }
 
-    if (options.includeAnatomy) {
-      for (final sex in sexes) {
-        final standingRig = '${BuildAnatomyOptions.defaultRigPrefix}-$sex';
-        if (!requiredRigs.contains(standingRig)) {
-          await tryFetchAssetPair(
-            'rigs/$standingRig.json',
-            'rigs/$standingRig.bin',
-          );
-        }
+    for (final sex in sexesNeedingSynthesis) {
+      final standingRig = '${BuildAnatomyOptions.defaultRigPrefix}-$sex';
+      if (!requiredRigs.contains(standingRig)) {
+        await tryFetchAssetPair(
+          'rigs/$standingRig.json',
+          'rigs/$standingRig.bin',
+        );
       }
     }
 
@@ -773,27 +786,22 @@ Future<int> _runFetch(
       await ensureAsset('skins/$sex.jpg');
     }
 
-    for (final sex in sexes) {
-      final jsonRel = 'anatomy/$sex.json';
-      final binRel = 'anatomy/$sex.bin';
-      final fetched = await tryFetchAssetPair(jsonRel, binRel);
-      if (!fetched && shouldSynthesizeAnatomy) {
-        final anatomy = AnatomyParser.deriveFromFaceGroups(
-          rig: '${BuildAnatomyOptions.defaultRigPrefix}-$sex',
-          clips: clipFaceGroupsBySex[sex] ?? const [],
-        );
-        final encoded = AnatomyParser.encode(anatomy);
-        await _writeAtomically(
-          _resolveRelativeFile(outRoot, jsonRel),
-          Uint8List.fromList(utf8.encode('${encoded.headerJson}\n')),
-          tempCounter++,
-        );
-        await _writeAtomically(
-          _resolveRelativeFile(outRoot, binRel),
-          encoded.binary,
-          tempCounter++,
-        );
-      }
+    for (final sex in sexesNeedingSynthesis) {
+      final anatomy = AnatomyParser.deriveFromFaceGroups(
+        rig: '${BuildAnatomyOptions.defaultRigPrefix}-$sex',
+        clips: clipFaceGroupsBySex[sex] ?? const [],
+      );
+      final encoded = AnatomyParser.encode(anatomy);
+      await _writeAtomically(
+        _resolveRelativeFile(outRoot, 'anatomy/$sex.json'),
+        Uint8List.fromList(utf8.encode('${encoded.headerJson}\n')),
+        tempCounter++,
+      );
+      await _writeAtomically(
+        _resolveRelativeFile(outRoot, 'anatomy/$sex.bin'),
+        encoded.binary,
+        tempCounter++,
+      );
     }
 
     if (requiredEquipment.any((name) => name.startsWith('gym-'))) {
@@ -1180,6 +1188,14 @@ String _missingBinaryMessage(String executable, ProcessException error) {
   String label,
 ) {
   final (:header, :payloadOffset) = _parseTtf1Header(bytes, label);
+  final rawLayout = header['layout'];
+  if (rawLayout is! Map<String, Object?>) {
+    throw FormatException('TTF1 header in $label missing "layout" map');
+  }
+  final rawFaces = rawLayout['faces'];
+  if (rawFaces == null) {
+    return (counts: const <int>[], faces: Uint16List(0));
+  }
   final rawCounts = header['counts'];
   if (rawCounts is! List<Object?>) {
     throw FormatException(
@@ -1194,15 +1210,6 @@ String _missingBinaryMessage(String executable, ProcessException error) {
       );
     }
     counts.add(item);
-  }
-
-  final rawLayout = header['layout'];
-  if (rawLayout is! Map<String, Object?>) {
-    throw FormatException('TTF1 header in $label missing "layout" map');
-  }
-  final rawFaces = rawLayout['faces'];
-  if (rawFaces == null) {
-    return (counts: counts, faces: Uint16List(0));
   }
   if (rawFaces is! List<Object?> || rawFaces.length < 2) {
     throw FormatException('Invalid "layout.faces" slice in $label');
@@ -1230,14 +1237,8 @@ String _missingBinaryMessage(String executable, ProcessException error) {
   if (count == 0) {
     return (counts: counts, faces: Uint16List(0));
   }
+  // Copy just the faces slice so the full raw clip buffer can be GC'd immediately.
   final absoluteOffset = payloadOffset + offset;
-  final byteOffset = bytes.offsetInBytes + absoluteOffset;
-  if (Endian.host == Endian.little && byteOffset.isEven) {
-    return (
-      counts: counts,
-      faces: Uint16List.view(bytes.buffer, byteOffset, count),
-    );
-  }
   final data = ByteData.sublistView(
     bytes,
     absoluteOffset,

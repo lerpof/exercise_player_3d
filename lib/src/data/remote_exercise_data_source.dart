@@ -249,8 +249,28 @@ class RemoteExerciseDataSource extends ExerciseDataSource {
   File? _cacheFile(String relativePath) {
     final dir = cacheDir;
     if (dir == null) return null;
+    if (relativePath.contains(r'\')) {
+      throw ExerciseDataException(
+        'Refusing to resolve cache path outside cache directory: "$relativePath"',
+      );
+    }
     final segments = relativePath.split('/');
-    return File(p.joinAll([dir.path, ...segments]));
+    for (final segment in segments) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        throw ExerciseDataException(
+          'Refusing to resolve cache path outside cache directory: "$relativePath"',
+        );
+      }
+    }
+    final joined = p.joinAll([dir.path, ...segments]);
+    final rootAbs = p.normalize(p.absolute(dir.path));
+    final targetAbs = p.normalize(p.absolute(joined));
+    if (!p.isWithin(rootAbs, targetAbs)) {
+      throw ExerciseDataException(
+        'Refusing to resolve cache path outside cache directory: "$relativePath"',
+      );
+    }
+    return File(targetAbs);
   }
 
   Future<void> _writeAtomically(File target, Uint8List bytes) async {

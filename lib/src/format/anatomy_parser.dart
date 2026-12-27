@@ -6,10 +6,25 @@ import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 
 /// Pure-Dart parser, encoder, and clip-derivation helper for `anatomy/<sex>.{json,bin}` assets.
 abstract final class AnatomyParser {
+  static final RegExp _safeRigPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+  /// Validates that [rig] is a single safe identifier path segment without traversal.
+  ///
+  /// Throws a [FormatException] if [rig] is empty, contains `'..'`, or includes
+  /// characters outside `[A-Za-z0-9._-]`.
+  static String validateRigName(String rig) {
+    if (rig.isEmpty || rig.contains('..') || !_safeRigPattern.hasMatch(rig)) {
+      throw FormatException(
+        'Invalid anatomy rig name "$rig": must be a single safe identifier segment',
+      );
+    }
+    return rig;
+  }
+
   /// Parses a [BodyAnatomy] from its [headerJson] metadata and [binary] faces payload.
   ///
-  /// Throws a [FormatException] if the JSON structure, muscle/count invariants,
-  /// or binary slice bounds are invalid.
+  /// Throws a [FormatException] if the JSON structure, rig identifier,
+  /// muscle/count invariants, or binary slice bounds are invalid.
   static BodyAnatomy parse({
     required String headerJson,
     required Uint8List binary,
@@ -25,11 +40,12 @@ abstract final class AnatomyParser {
     }
 
     final rig = decoded['rig'];
-    if (rig is! String || rig.trim().isEmpty) {
+    if (rig is! String) {
       throw const FormatException(
         'Anatomy header missing non-empty string "rig"',
       );
     }
+    validateRigName(rig);
 
     final muscles = _parseMuscles(decoded['muscles']);
     final counts = _parseCounts(decoded['counts']);
@@ -64,9 +80,7 @@ abstract final class AnatomyParser {
   ///
   /// Throws a [FormatException] if [anatomy] violates header or face-count invariants.
   static ({String headerJson, Uint8List binary}) encode(BodyAnatomy anatomy) {
-    if (anatomy.rig.trim().isEmpty) {
-      throw const FormatException('Anatomy rig name must not be empty');
-    }
+    validateRigName(anatomy.rig);
     if (anatomy.counts.length != anatomy.muscles.length) {
       throw FormatException(
         'Anatomy counts length (${anatomy.counts.length}) must match muscles length (${anatomy.muscles.length})',
@@ -127,9 +141,7 @@ abstract final class AnatomyParser {
             ({List<String> muscleNames, List<int> counts, Uint16List faces})>
         clips,
   }) {
-    if (rig.trim().isEmpty) {
-      throw const FormatException('Anatomy rig name must not be empty');
-    }
+    validateRigName(rig);
 
     final byMuscle = <String, Set<int>>{};
 

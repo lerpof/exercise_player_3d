@@ -42,12 +42,14 @@ abstract final class ExerciseHitTester {
 
   /// Casts a pick ray through [localPosition] inside [viewportSize] and returns
   /// the canonical muscle name from [anatomy] for the closest hit triangle, or
-  /// `null` when [viewportSize] is empty, the ray misses the mesh, or the hit
-  /// triangle belongs to no muscle.
+  /// `null` when [viewportSize] is empty or non-finite, the ray misses the
+  /// mesh, or the hit triangle belongs to no muscle.
   ///
-  /// When multiple muscles overlap on the hit triangle, chooses the candidate
-  /// with the highest finite clamped value in [activations], breaking ties in
-  /// favor of [selectedMuscle] and then the lowest index in `anatomy.muscles`.
+  /// [skin] must preserve `rig.indices` triangle order (as created by
+  /// [SkinningEngine.restPose]). When multiple muscles overlap on the hit
+  /// triangle, chooses the candidate with the highest finite clamped value in
+  /// [activations], breaking ties in favor of [selectedMuscle] and then the
+  /// lowest index in `anatomy.muscles`.
   static String? pickAnatomyMuscle({
     required Offset localPosition,
     required Size viewportSize,
@@ -101,7 +103,12 @@ abstract final class ExerciseHitTester {
     required OrbitCamera camera,
     required SkinningEngine skin,
   }) {
-    if (viewportSize.width <= 0 || viewportSize.height <= 0) return -1;
+    if (!viewportSize.width.isFinite ||
+        !viewportSize.height.isFinite ||
+        viewportSize.width <= 0 ||
+        viewportSize.height <= 0) {
+      return -1;
+    }
 
     final ratio = viewportSize.height / viewportSize.width;
     camera.place(ratio);

@@ -113,11 +113,13 @@ Render a standing male or female 3D body highlighting normalized workout muscle 
 ```dart
 final muscleMapController = MuscleMapController();
 
-// Declarative selection via selectedMuscle (or pass controller for
-// imperative showFront() / showBack() / resetCamera() / selectMuscle()):
+// Pass controller for imperative showFront() / showBack() / resetCamera() /
+// selectMuscle(), or omit it and control selection declaratively via
+// selectedMuscle. Call muscleMapController.dispose() in your State.dispose().
 MuscleMap3D(
   dataSource: dataSource,
   sex: ExerciseSex.male,
+  controller: muscleMapController,
   muscleActivations: const {
     'Chest': 0.95,
     'Front Delts': 0.72,
@@ -125,13 +127,12 @@ MuscleMap3D(
     'Lats': 0.85,
     'Quads': 0.80,
   },
-  selectedMuscle: selectedMuscle,
   onMuscleSelected: (muscle) {
     debugPrint('Tapped muscle: $muscle');
   },
 );
 
-// Imperative camera presets & selection when passing controller:
+// Imperative camera presets & selection:
 // muscleMapController.showFront();
 // muscleMapController.showBack();
 // muscleMapController.resetCamera();

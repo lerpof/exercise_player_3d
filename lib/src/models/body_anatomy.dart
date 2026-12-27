@@ -43,7 +43,7 @@ class BodyAnatomy {
   /// Returns whether [name] is present in [muscles].
   bool containsMuscle(String name) => _muscleIndexByName.containsKey(name);
 
-  /// Returns a zero-copy view of rig triangle indices for [name].
+  /// Returns a zero-copy unmodifiable view of rig triangle indices for [name].
   ///
   /// Returns an empty [Uint16List] when [name] is absent or has zero faces.
   Uint16List facesForMuscle(String name) {
@@ -56,7 +56,7 @@ class BodyAnatomy {
     if (start >= end || start >= faces.length) {
       return Uint16List(0);
     }
-    return Uint16List.sublistView(faces, start, end);
+    return Uint16List.sublistView(faces, start, end).asUnmodifiableView();
   }
 
   /// Returns the muscle indices in [muscles] covering [triangleIndex].

@@ -239,6 +239,7 @@ void main() {
       (tester) async {
         final dataSource = createDataSource();
         final controller = MuscleMapController();
+        addTearDown(controller.dispose);
         final readyLog = <BodyAnatomy>[];
 
         Widget buildForSex(ExerciseSex sex) {
@@ -272,8 +273,6 @@ void main() {
         expect(readyLog.last.rig, 'body-palm-flat-female');
         expect(controller.availableMuscles, equals(['Glutes', 'Hamstrings']));
         expect(dataSource.loadMuscleMapSceneCount, 2);
-
-        controller.dispose();
       },
     );
 
@@ -334,6 +333,7 @@ void main() {
       (tester) async {
         final dataSource = createDataSource();
         final controller = MuscleMapController();
+        addTearDown(controller.dispose);
         var notifications = 0;
         controller.addListener(() => notifications++);
 
@@ -418,8 +418,6 @@ void main() {
         await tester.tapAt(tester.getCenter(finder));
         await tester.pump();
         expect(tapped.last, 'Chest');
-
-        controller.dispose();
       },
     );
 
@@ -428,6 +426,7 @@ void main() {
       (tester) async {
         final dataSource = createDataSource();
         final controller = MuscleMapController();
+        addTearDown(controller.dispose);
         final tapped = <String?>[];
 
         await tester.pumpWidget(
@@ -460,8 +459,6 @@ void main() {
         await tester.tapAt(tester.getCenter(find.byType(MuscleMap3D)));
         await tester.pump();
         expect(tapped.last, 'Upper Back');
-
-        controller.dispose();
       },
     );
 
@@ -548,6 +545,8 @@ void main() {
         final readyLog = <BodyAnatomy>[];
         final ctrlA = MuscleMapController(selectedMuscle: 'Chest');
         final ctrlB = MuscleMapController(selectedMuscle: 'Glutes');
+        addTearDown(ctrlA.dispose);
+        addTearDown(ctrlB.dispose);
 
         final dataSource = _SpyDataSource(
           loadGate: maleGate,
@@ -602,10 +601,75 @@ void main() {
           tester.getSemantics(find.byType(MuscleMap3D)).label,
           'Interactive 3D muscle map (female), selected: Glutes',
         );
-
-        ctrlA.dispose();
-        ctrlB.dispose();
       },
     );
+
+    testWidgets(
+      'syncs newly attached controller after scene load without reloading',
+      (tester) async {
+        final dataSource = createDataSource();
+        final ctrlA = MuscleMapController();
+        final ctrlB = MuscleMapController();
+        addTearDown(ctrlA.dispose);
+        addTearDown(ctrlB.dispose);
+
+        Widget buildWith(MuscleMapController ctrl) {
+          return Directionality(
+            textDirection: TextDirection.ltr,
+            child: SizedBox(
+              width: 300,
+              height: 300,
+              child: MuscleMap3D(
+                dataSource: dataSource,
+                controller: ctrl,
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildWith(ctrlA));
+        await tester.pumpAndSettle();
+        expect(ctrlA.isReady, isTrue);
+        expect(ctrlB.isReady, isFalse);
+        expect(ctrlB.availableMuscles, isEmpty);
+        expect(dataSource.loadMuscleMapSceneCount, 1);
+
+        await tester.pumpWidget(buildWith(ctrlB));
+        await tester.pump();
+        expect(ctrlB.isReady, isTrue);
+        expect(ctrlB.availableMuscles, equals(['Chest', 'Upper Back']));
+        expect(dataSource.loadMuscleMapSceneCount, 1);
+      },
+    );
+
+    testWidgets('handles two-pointer pinch zoom cleanly', (tester) async {
+      final dataSource = createDataSource();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: SizedBox(
+              width: 300,
+              height: 300,
+              child: MuscleMap3D(dataSource: dataSource),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final center = tester.getCenter(find.byType(MuscleMap3D));
+      final p1 = await tester.startGesture(center + const Offset(-40, 0));
+      final p2 = await tester.startGesture(center + const Offset(40, 0));
+      await tester.pump();
+      await p1.moveBy(const Offset(-30, 0));
+      await p2.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await p1.up();
+      await p2.up();
+      await tester.pump();
+
+      expect(find.byType(CustomPaint), findsOneWidget);
+    });
   });
 }

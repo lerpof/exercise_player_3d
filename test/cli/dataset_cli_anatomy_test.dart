@@ -17,6 +17,7 @@ Uint8List _buildAnatomyClip({
   required List<int> counts,
   required List<int> faces,
   String rig = 'body-male',
+  bool includeFacesSection = true,
 }) {
   final depth = Float32List.fromList([0.0, 1.0]);
   final good = Float32List(2 * 2 * 12);
@@ -47,7 +48,9 @@ Uint8List _buildAnatomyClip({
 
   addSection('depth', depth);
   addSection('good', good);
-  addSection('faces', facesList, align: 2);
+  if (includeFacesSection) {
+    addSection('faces', facesList, align: 2);
+  }
 
   return buildSyntheticTtf1(
     header: <String, Object?>{
@@ -644,6 +647,142 @@ void main() {
             File(p.join(outDir.path, 'anatomy', 'male.bin')).readAsBytesSync(),
       );
       expect(parsed.muscles, orderedEquals(['Biceps', 'Chest']));
+    });
+
+    test(
+        'fetch --all without --anatomy synthesizes anatomy, fetches standing rig, and skips faceless clips',
+        () async {
+      final plankClip = _buildAnatomyClip(
+        rigHash: rigData.sha256Hex,
+        counts: const [60],
+        faces: const [],
+        includeFacesSection: false,
+      );
+      final extendedCatalog = jsonEncode([
+        ...jsonDecode(catalogJson) as List<Object?>,
+        {
+          'id': 'plank',
+          'name': 'Plank',
+          'muscles': [
+            {'name': 'Abs', 'share': 1.0},
+          ],
+          'mistakes': <Object>[],
+          'frames': 2,
+          'fps': 30,
+        },
+      ]);
+      final requestedPaths = <String>[];
+      final serverFiles = baseServerFiles()
+        ..['/data/catalog.json'] =
+            Uint8List.fromList(utf8.encode(extendedCatalog))
+        ..['/data/clips/plank-male.bin'] = plankClip;
+
+      final client = MockClient((request) async {
+        requestedPaths.add(request.url.path);
+        final bytes = serverFiles[request.url.path];
+        if (bytes == null) return http.Response('Not Found', 404);
+        return http.Response.bytes(bytes, 200);
+      });
+
+      final err = StringBuffer();
+      final code = await runDatasetCli(
+        [
+          'fetch',
+          '--all',
+          '--sex',
+          'male',
+          '--out',
+          outDir.path,
+          '--base-url',
+          'https://cdn.example.com/data/',
+        ],
+        httpClient: client,
+        out: StringBuffer(),
+        err: err,
+      );
+
+      expect(code, 0, reason: err.toString());
+      expect(
+        requestedPaths.indexOf('/data/anatomy/male.json'),
+        lessThan(requestedPaths.indexOf('/data/clips/bench-press-male.bin')),
+      );
+      expect(
+        File(p.join(outDir.path, 'rigs', 'body-palm-flat-male.json'))
+            .existsSync(),
+        isTrue,
+      );
+      final parsed = AnatomyParser.parse(
+        headerJson: File(p.join(outDir.path, 'anatomy', 'male.json'))
+            .readAsStringSync(),
+        binary:
+            File(p.join(outDir.path, 'anatomy', 'male.bin')).readAsBytesSync(),
+      );
+      expect(parsed.muscles, orderedEquals(['Biceps', 'Chest']));
+    });
+
+    test(
+        'fetch --all without --anatomy uses remote anatomy and skips standing rig fetch',
+        () async {
+      final remoteAnatomy = AnatomyParser.encode(
+        BodyAnatomy(
+          rig: 'body-palm-flat-male',
+          muscles: const ['Calves'],
+          counts: const [2],
+          faces: Uint16List.fromList([3, 9]),
+        ),
+      );
+      final requestedPaths = <String>[];
+      final serverFiles = baseServerFiles()
+        ..['/data/anatomy/male.json'] =
+            Uint8List.fromList(utf8.encode(remoteAnatomy.headerJson))
+        ..['/data/anatomy/male.bin'] = remoteAnatomy.binary;
+
+      final client = MockClient((request) async {
+        requestedPaths.add(request.url.path);
+        final bytes = serverFiles[request.url.path];
+        if (bytes == null) return http.Response('Not Found', 404);
+        return http.Response.bytes(bytes, 200);
+      });
+
+      final err = StringBuffer();
+      final code = await runDatasetCli(
+        [
+          'fetch',
+          '--all',
+          '--sex',
+          'male',
+          '--out',
+          outDir.path,
+          '--base-url',
+          'https://cdn.example.com/data/',
+        ],
+        httpClient: client,
+        out: StringBuffer(),
+        err: err,
+      );
+
+      expect(code, 0, reason: err.toString());
+      expect(
+        requestedPaths.indexOf('/data/anatomy/male.json'),
+        lessThan(requestedPaths.indexOf('/data/clips/bench-press-male.bin')),
+      );
+      expect(
+        requestedPaths,
+        isNot(contains('/data/rigs/body-palm-flat-male.json')),
+      );
+      expect(
+        File(p.join(outDir.path, 'rigs', 'body-palm-flat-male.json'))
+            .existsSync(),
+        isFalse,
+      );
+      final parsed = AnatomyParser.parse(
+        headerJson: File(p.join(outDir.path, 'anatomy', 'male.json'))
+            .readAsStringSync(),
+        binary:
+            File(p.join(outDir.path, 'anatomy', 'male.bin')).readAsBytesSync(),
+      );
+      expect(parsed.muscles, orderedEquals(['Calves']));
+      expect(parsed.faces, orderedEquals([3, 9]));
     });
   });
 
