@@ -7,7 +7,6 @@ import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:exercise_player_3d/src/engine/orbit_camera.dart';
 import 'package:exercise_player_3d/src/engine/paint_solver.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
-import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:exercise_player_3d/src/rendering/canvas_renderer.dart';
 import 'package:exercise_player_3d/src/rendering/exercise_renderer.dart';
 import 'package:flutter/painting.dart';

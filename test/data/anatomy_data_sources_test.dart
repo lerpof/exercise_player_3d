@@ -3,8 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:exercise_player_3d/exercise_player_3d.dart';
-import 'package:exercise_player_3d/src/format/anatomy_parser.dart';
-import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;

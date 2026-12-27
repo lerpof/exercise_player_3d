@@ -5,7 +5,6 @@ import 'dart:ui';
 import 'package:exercise_player_3d/exercise_player_3d.dart';
 import 'package:exercise_player_3d/src/engine/orbit_camera.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
-import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:exercise_player_3d/src/rendering/hit_tester.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math_64.dart';
