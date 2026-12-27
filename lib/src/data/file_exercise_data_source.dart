@@ -2,10 +2,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:exercise_player_3d/src/data/exercise_data_source.dart';
+import 'package:exercise_player_3d/src/format/anatomy_parser.dart';
 import 'package:exercise_player_3d/src/format/catalog_parser.dart';
 import 'package:exercise_player_3d/src/format/equipment_parser.dart';
 import 'package:exercise_player_3d/src/format/rig_parser.dart';
 import 'package:exercise_player_3d/src/format/ttf1_parser.dart';
+import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:exercise_player_3d/src/models/exercise.dart';
 import 'package:exercise_player_3d/src/models/exercise_clip.dart';
 import 'package:exercise_player_3d/src/models/exercise_equipment.dart';
@@ -30,6 +32,7 @@ class FileExerciseDataSource extends ExerciseDataSource {
   final Map<String, ExerciseRig> _rigCache = {};
   final Map<String, ExerciseEquipment> _equipmentCache = {};
   final Map<ExerciseSex, Uint8List> _skinCache = {};
+  final Map<ExerciseSex, BodyAnatomy> _anatomyCache = {};
 
   @override
   Future<List<Exercise>> loadCatalog() async {
@@ -116,6 +119,25 @@ class FileExerciseDataSource extends ExerciseDataSource {
     final bytes = await file.readAsBytes();
     _skinCache[sex] = bytes;
     return bytes;
+  }
+
+  @override
+  Future<BodyAnatomy> loadAnatomy(ExerciseSex sex) async {
+    final cached = _anatomyCache[sex];
+    if (cached != null) return cached;
+
+    final jsonFile = _file(['anatomy', '${sex.key}.json']);
+    final binFile = _file(['anatomy', '${sex.key}.bin']);
+    final BodyAnatomy anatomy;
+    if (jsonFile.existsSync() && binFile.existsSync()) {
+      final jsonStr = await jsonFile.readAsString();
+      final binBytes = await binFile.readAsBytes();
+      anatomy = AnatomyParser.parse(headerJson: jsonStr, binary: binBytes);
+    } else {
+      anatomy = await super.loadAnatomy(sex);
+    }
+    _anatomyCache[sex] = anatomy;
+    return anatomy;
   }
 
   File _file(List<String> segments) =>
