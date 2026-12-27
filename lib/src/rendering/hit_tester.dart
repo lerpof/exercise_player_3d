@@ -2,10 +2,12 @@ import 'dart:ui';
 
 import 'package:exercise_player_3d/src/engine/orbit_camera.dart';
 import 'package:exercise_player_3d/src/engine/skinning_engine.dart';
+import 'package:exercise_player_3d/src/models/body_anatomy.dart';
 import 'package:vector_math/vector_math_64.dart';
 
 /// Ray-triangle hit tester that maps a 2D tap position on the viewport to the
-/// hit muscle group index (`0` = background/rest-of-body, `1..N` = muscle index).
+/// hit muscle group index (`0` = background/rest-of-body, `1..N` = muscle index)
+/// or canonical anatomy muscle name.
 abstract final class ExerciseHitTester {
   /// Casts a pick ray through [localPosition] inside [viewportSize] and returns
   /// the muscle group index (`1..N`) of the closest hit triangle, or `0` if the
@@ -16,7 +18,90 @@ abstract final class ExerciseHitTester {
     required OrbitCamera camera,
     required SkinningEngine skin,
   }) {
-    if (viewportSize.width <= 0 || viewportSize.height <= 0) return 0;
+    final bestTri = _pickClosestTriangle(
+      localPosition: localPosition,
+      viewportSize: viewportSize,
+      camera: camera,
+      skin: skin,
+    );
+    if (bestTri < 0) return 0;
+
+    // Map triangle index to muscle group using clip.header.counts (index counts).
+    final indexPos = bestTri * 3;
+    final counts = skin.clip.header.counts;
+    var start = 0;
+    for (var group = 0; group < counts.length; group++) {
+      final end = start + counts[group];
+      if (indexPos >= start && indexPos < end) {
+        return group;
+      }
+      start = end;
+    }
+    return 0;
+  }
+
+  /// Casts a pick ray through [localPosition] inside [viewportSize] and returns
+  /// the canonical muscle name from [anatomy] for the closest hit triangle, or
+  /// `null` when [viewportSize] is empty, the ray misses the mesh, or the hit
+  /// triangle belongs to no muscle.
+  ///
+  /// When multiple muscles overlap on the hit triangle, chooses the candidate
+  /// with the highest finite clamped value in [activations], breaking ties in
+  /// favor of [selectedMuscle] and then the lowest index in `anatomy.muscles`.
+  static String? pickAnatomyMuscle({
+    required Offset localPosition,
+    required Size viewportSize,
+    required OrbitCamera camera,
+    required SkinningEngine skin,
+    required BodyAnatomy anatomy,
+    Map<String, double> activations = const {},
+    String? selectedMuscle,
+  }) {
+    final bestTri = _pickClosestTriangle(
+      localPosition: localPosition,
+      viewportSize: viewportSize,
+      camera: camera,
+      skin: skin,
+    );
+    if (bestTri < 0) return null;
+
+    final candidates = anatomy.musclesForTriangle(bestTri);
+    if (candidates.isEmpty) return null;
+
+    if (candidates.length == 1) {
+      final idx = candidates.first;
+      return (idx >= 0 && idx < anatomy.muscles.length)
+          ? anatomy.muscles[idx]
+          : null;
+    }
+
+    String? bestName;
+    var bestAct = -1.0;
+    var bestSelected = false;
+    for (final idx in candidates) {
+      if (idx < 0 || idx >= anatomy.muscles.length) continue;
+      final name = anatomy.muscles[idx];
+      final raw = activations[name];
+      final act = (raw != null && raw.isFinite && raw > 0.0)
+          ? (raw >= 1.0 ? 1.0 : raw)
+          : 0.0;
+      final isSelected = name == selectedMuscle;
+      if (act > bestAct || (act == bestAct && isSelected && !bestSelected)) {
+        bestName = name;
+        bestAct = act;
+        bestSelected = isSelected;
+      }
+    }
+    return bestName;
+  }
+
+  static int _pickClosestTriangle({
+    required Offset localPosition,
+    required Size viewportSize,
+    required OrbitCamera camera,
+    required SkinningEngine skin,
+  }) {
+    if (viewportSize.width <= 0 || viewportSize.height <= 0) return -1;
 
     final ratio = viewportSize.height / viewportSize.width;
     camera.place(ratio);
@@ -90,20 +175,7 @@ abstract final class ExerciseHitTester {
       }
     }
 
-    if (bestTri < 0) return 0;
-
-    // Map triangle index to muscle group using clip.header.counts (index counts).
-    final indexPos = bestTri * 3;
-    final counts = skin.clip.header.counts;
-    var start = 0;
-    for (var group = 0; group < counts.length; group++) {
-      final end = start + counts[group];
-      if (indexPos >= start && indexPos < end) {
-        return group;
-      }
-      start = end;
-    }
-    return 0;
+    return bestTri;
   }
 
   /// Helper for tests: projects a world [point] using [vp] into viewport [size].

@@ -139,12 +139,20 @@ class OrbitCamera {
     _close = mistake;
     final to = guide != null ? _CameraView.fromFraming(guide) : _overview;
     if (to == null) return;
-    if (jump) {
-      _move = null;
-      _view = to;
-    } else {
-      _move = _CameraMove(now, to);
+    _transition(now, to, jump: jump);
+  }
+
+  /// Transitions the camera view to [framing], snapping immediately when [jump]
+  /// is `true` while preserving the initial framing for [reset].
+  void animateTo(ClipFraming framing, {bool jump = false}) {
+    final now = _view;
+    if (now == null) {
+      show(framing, _bounds);
+      return;
     }
+    _close = false;
+    _turning = 0.0;
+    _transition(now, _CameraView.fromFraming(framing), jump: jump);
   }
 
   /// Resets the camera back to the initial framing of the current clip.
@@ -155,11 +163,15 @@ class OrbitCamera {
     _manual = false;
     _close = false;
     _turning = 0.0;
+    _transition(now, first, jump: jump);
+  }
+
+  void _transition(_CameraView from, _CameraView to, {required bool jump}) {
     if (jump) {
       _move = null;
-      _view = first;
+      _view = to;
     } else {
-      _move = _CameraMove(now, first);
+      _move = _CameraMove(from, to);
     }
   }
 
