@@ -51,11 +51,7 @@ class SkinningEngine {
     final h = clip.header;
     final names = rig.header.joints;
     final n = names.length;
-    final hasSpine = names.contains('spine');
-
-    _joints = [
-      for (final name in names) _makeJoint(name, h.rig, hasSpine),
-    ];
+    _initRigRest(h.rig);
 
     final propJointList = <int>[];
     for (final name in h.propJoints) {
@@ -67,10 +63,6 @@ class SkinningEngine {
       propJointList.add(idx);
     }
     propJoints = List<int>.unmodifiable(propJointList);
-
-    _now = Float64List(n * 12);
-    _real = Float64List(n * 4);
-    _dual = Float64List(n * 4);
 
     _depth = clip.depth;
     frames = _depth.length;
@@ -128,41 +120,6 @@ class SkinningEngine {
       _ramps[mode] = ramp;
     }
 
-    spans = rig.spans;
-    _bones = rig.bones;
-    _bind = rig.bind;
-    weld = rig.weld;
-
-    points = Float32List(spans.length * 3);
-    normals = Float32List(spans.length * 3);
-    _arm = Uint8List(spans.length);
-    _rest = Float32List(spans.length * 3);
-
-    final va = Vector3.zero();
-    final vb = Vector3.zero();
-    var c = 0;
-    for (var i = 0; i < spans.length; i++) {
-      va.setZero();
-      final count = spans[i];
-      for (var j = 0; j < count; j++, c++) {
-        final joint = _joints[_bones[c]];
-        final w = _bind[4 * c + 3];
-        vb.setValues(_bind[4 * c], _bind[4 * c + 1], _bind[4 * c + 2]);
-        _rotateVector(joint.rest, vb);
-        va
-          ..add(vb)
-          ..addScaled(joint.origin, w);
-        if (count > 1 &&
-            w > 0 &&
-            (joint.name.startsWith('upper') || joint.name.startsWith('fore'))) {
-          _arm[i] = 1;
-        }
-      }
-      _rest[3 * i] = va.x;
-      _rest[3 * i + 1] = va.y;
-      _rest[3 * i + 2] = va.z;
-    }
-
     // Reorder drawn triangles so rest-of-body comes first, followed by muscle groups.
     final source = rig.indices;
     final faces = clip.faces;
@@ -191,10 +148,32 @@ class SkinningEngine {
       indices = Uint16List.fromList(source);
     }
 
-    triangles = Uint16List(indices.length);
-    for (var i = 0; i < indices.length; i++) {
-      triangles[i] = weld[indices[i]];
-    }
+    _buildTriangles();
+  }
+
+  /// Creates a standing anatomical rest-pose [SkinningEngine] for [rig]
+  /// without requiring an animation clip.
+  SkinningEngine.restPose({
+    required this.rig,
+    required String rigName,
+    List<ClipShadow> shadows = const [
+      ClipShadow(x: 0, z: 0, radius: 0.38, opacity: 0.16),
+    ],
+  }) : clip = _syntheticRestClip(
+          rig: rig,
+          rigName: rigName,
+          shadows: shadows,
+        ) {
+    _initRigRest(rigName);
+    propJoints = const [];
+    _depth = Float32List(0);
+    frames = 0;
+    ends = Float32List(0);
+    places = Float32List(0);
+    points.setRange(0, _rest.length, _rest);
+    indices = Uint16List.fromList(rig.indices);
+    _buildTriangles();
+    _shade();
   }
 
   /// Source exercise clip.
@@ -279,6 +258,7 @@ class SkinningEngine {
   /// Evaluates the skeleton, skin vertices, normals, bar, parts, and rigid
   /// equipment transforms for [frame] with form blend [weights].
   void pose(int frame, {Map<String, double> weights = const {'good': 1.0}}) {
+    if (frames == 0) return;
     final clampedFrame = frame.clamp(0, frames - 1);
     final n = _joints.length;
     _now.fillRange(0, _now.length, 0);
@@ -697,6 +677,83 @@ class SkinningEngine {
         s0 * a.w + s1 * bw,
       )
       ..normalize();
+  }
+
+  static ExerciseClip _syntheticRestClip({
+    required ExerciseRig rig,
+    required String rigName,
+    required List<ClipShadow> shadows,
+  }) {
+    return ExerciseClip(
+      header: ClipHeader(
+        rig: rigName,
+        rigHash: rig.sha256Hash ?? '',
+        fps: 30,
+        steps: const [],
+        paths: const {},
+        counts: rig.header.counts,
+        colors: rig.header.colors,
+        shadows: shadows,
+        layout: const {},
+      ),
+      payload: Uint8List(0),
+    );
+  }
+
+  void _initRigRest(String rigName) {
+    final names = rig.header.joints;
+    final n = names.length;
+    final hasSpine = names.contains('spine');
+
+    _joints = [
+      for (final name in names) _makeJoint(name, rigName, hasSpine),
+    ];
+
+    _now = Float64List(n * 12);
+    _real = Float64List(n * 4);
+    _dual = Float64List(n * 4);
+
+    spans = rig.spans;
+    _bones = rig.bones;
+    _bind = rig.bind;
+    weld = rig.weld;
+
+    points = Float32List(spans.length * 3);
+    normals = Float32List(spans.length * 3);
+    _arm = Uint8List(spans.length);
+    _rest = Float32List(spans.length * 3);
+
+    final va = Vector3.zero();
+    final vb = Vector3.zero();
+    var c = 0;
+    for (var i = 0; i < spans.length; i++) {
+      va.setZero();
+      final count = spans[i];
+      for (var j = 0; j < count; j++, c++) {
+        final joint = _joints[_bones[c]];
+        final w = _bind[4 * c + 3];
+        vb.setValues(_bind[4 * c], _bind[4 * c + 1], _bind[4 * c + 2]);
+        _rotateVector(joint.rest, vb);
+        va
+          ..add(vb)
+          ..addScaled(joint.origin, w);
+        if (count > 1 &&
+            w > 0 &&
+            (joint.name.startsWith('upper') || joint.name.startsWith('fore'))) {
+          _arm[i] = 1;
+        }
+      }
+      _rest[3 * i] = va.x;
+      _rest[3 * i + 1] = va.y;
+      _rest[3 * i + 2] = va.z;
+    }
+  }
+
+  void _buildTriangles() {
+    triangles = Uint16List(indices.length);
+    for (var i = 0; i < indices.length; i++) {
+      triangles[i] = weld[indices[i]];
+    }
   }
 
   static _Joint _makeJoint(String name, String rigName, bool hasSpine) {
