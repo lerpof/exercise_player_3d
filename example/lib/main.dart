@@ -27,17 +27,50 @@ import 'src/exercise_thumbnail.dart';
 const defaultExerciseBaseUrl =
     'https://raw.githubusercontent.com/lerpof/exercise_player_3d_data/main/data/';
 
-const _sampleMuscleActivations = <String, double>{
-  'Chest': 0.95,
-  'Front Delts': 0.72,
-  'Triceps': 0.65,
-  'Lats': 0.85,
-  'Quads': 0.80,
-  'Glutes': 0.60,
-  'Core': 0.45,
-  'Biceps': 0.50,
-  'Calves': 0.35,
-};
+enum _WorkoutPreset {
+  fullBody('Full Body', {
+    'Chest': 0.95,
+    'Front Delts': 0.72,
+    'Triceps': 0.65,
+    'Lats': 0.85,
+    'Quads': 0.80,
+    'Glutes': 0.60,
+    'Core': 0.45,
+    'Biceps': 0.50,
+    'Calves': 0.35,
+  }),
+  push('Push', {
+    'Chest': 1.0,
+    'Front Delts': 0.80,
+    'Side Delts': 0.55,
+    'Triceps': 0.85,
+    'Core': 0.35,
+  }),
+  pull('Pull', {
+    'Lats': 1.0,
+    'Upper Back': 0.85,
+    'Traps': 0.65,
+    'Rear Delts': 0.70,
+    'Biceps': 0.80,
+    'Forearms': 0.55,
+    'Lower Back': 0.45,
+  }),
+  legs('Legs', {
+    'Quads': 1.0,
+    'Glutes': 0.90,
+    'Hamstrings': 0.80,
+    'Calves': 0.65,
+    'Adductors': 0.50,
+    'Abductors': 0.45,
+    'Core': 0.40,
+  }),
+  clear('Clear', {});
+
+  const _WorkoutPreset(this.label, this.activations);
+
+  final String label;
+  final Map<String, double> activations;
+}
 
 const _envBaseUrl = String.fromEnvironment('EXERCISE_BASE_URL');
 const _envCacheDir = String.fromEnvironment('EXERCISE_CACHE_DIR');
@@ -144,6 +177,9 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
   List<Exercise> _catalog = const [];
   Exercise? _selectedExercise;
   _ExampleView _view = _ExampleView.exercises;
+  _WorkoutPreset? _workoutPreset = _WorkoutPreset.fullBody;
+  Map<String, double> _muscleActivations =
+      Map<String, double>.unmodifiable(_WorkoutPreset.fullBody.activations);
   ExerciseSex _sex = ExerciseSex.male;
   ExerciseTheme _theme = ExerciseTheme.softBlue;
   bool _catalogLoading = true;
@@ -264,13 +300,34 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
     );
   }
 
+  void _selectWorkoutPreset(_WorkoutPreset preset) {
+    _muscleMapController.selectMuscle(null);
+    setState(() {
+      _workoutPreset = preset;
+      _muscleActivations = Map<String, double>.unmodifiable(preset.activations);
+    });
+  }
+
+  void _updateSelectedMuscleIntensity(String muscle, double value) {
+    final next = Map<String, double>.from(_muscleActivations);
+    if (value <= 0.0) {
+      next.remove(muscle);
+    } else {
+      next[muscle] = value.clamp(0.0, 1.0);
+    }
+    setState(() {
+      _workoutPreset = null;
+      _muscleActivations = Map<String, double>.unmodifiable(next);
+    });
+  }
+
   Widget _buildMuscleMapPane() {
     return Column(
       children: [
         Expanded(
           child: MuscleMap3D(
             dataSource: _dataSource,
-            muscleActivations: _sampleMuscleActivations,
+            muscleActivations: _muscleActivations,
             sex: _sex,
             controller: _muscleMapController,
             theme: _theme,
@@ -285,7 +342,10 @@ class _ExercisePlayerDemoPageState extends State<_ExercisePlayerDemoPage> {
           listenable: _muscleMapController,
           builder: (context, _) => _MuscleMapControlsPanel(
             controller: _muscleMapController,
-            activations: _sampleMuscleActivations,
+            activations: _muscleActivations,
+            activePreset: _workoutPreset,
+            onSelectPreset: _selectWorkoutPreset,
+            onIntensityChanged: _updateSelectedMuscleIntensity,
           ),
         ),
       ],
@@ -761,18 +821,25 @@ class _MuscleMapControlsPanel extends StatelessWidget {
   const _MuscleMapControlsPanel({
     required this.controller,
     required this.activations,
+    required this.activePreset,
+    required this.onSelectPreset,
+    required this.onIntensityChanged,
   });
 
   final MuscleMapController controller;
   final Map<String, double> activations;
+  final _WorkoutPreset? activePreset;
+  final ValueChanged<_WorkoutPreset> onSelectPreset;
+  final void Function(String muscle, double value) onIntensityChanged;
 
   @override
   Widget build(BuildContext context) {
     final selected = controller.selectedMuscle;
+    final selectedValue =
+        selected == null ? 0.0 : (activations[selected] ?? 0.0).clamp(0.0, 1.0);
     final readout = selected == null
         ? 'Tap a muscle or chip to inspect'
-        : 'Selected: $selected '
-            '(${((activations[selected] ?? 0.0) * 100).round()}%)';
+        : 'Selected: $selected (${(selectedValue * 100).round()}%)';
 
     return SafeArea(
       top: false,
@@ -826,27 +893,74 @@ class _MuscleMapControlsPanel extends StatelessWidget {
                 ],
               ),
             ),
+            if (selected != null) ...[
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Text(
+                    'Intensity',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  Expanded(
+                    child: Slider(
+                      key: const Key('muscle_intensity_slider'),
+                      value: selectedValue,
+                      divisions: 20,
+                      label: '${(selectedValue * 100).round()}%',
+                      onChanged: (v) => onIntensityChanged(selected, v),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 40,
+                    child: Text(
+                      '${(selectedValue * 100).round()}%',
+                      textAlign: TextAlign.end,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 8),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final entry in activations.entries) ...[
-                    if (entry.key != activations.keys.first)
+                  for (final preset in _WorkoutPreset.values) ...[
+                    if (preset != _WorkoutPreset.values.first)
                       const SizedBox(width: 8),
                     ChoiceChip(
-                      label: Text(
-                        '${entry.key} ${(entry.value * 100).round()}%',
-                      ),
-                      selected: selected == entry.key,
-                      onSelected: (_) => controller.selectMuscle(
-                        selected == entry.key ? null : entry.key,
-                      ),
+                      label: Text(preset.label),
+                      selected: activePreset == preset,
+                      onSelected: (_) => onSelectPreset(preset),
                     ),
                   ],
                 ],
               ),
             ),
+            if (activations.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final entry in activations.entries) ...[
+                      if (entry.key != activations.keys.first)
+                        const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: Text(
+                          '${entry.key} ${(entry.value * 100).round()}%',
+                        ),
+                        selected: selected == entry.key,
+                        onSelected: (_) => controller.selectMuscle(
+                          selected == entry.key ? null : entry.key,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),

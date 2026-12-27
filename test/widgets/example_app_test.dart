@@ -837,5 +837,64 @@ void main() {
         expect(find.byType(MuscleMap3D), findsNothing);
       },
     );
+
+    testWidgets(
+      'supports workout presets and intensity slider for selected muscle',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final catalog = [
+          makeExercise('barbell-bench-press', 'Barbell Bench Press'),
+        ];
+
+        await tester.pumpWidget(
+          ExercisePlayerExampleApp(
+            dataSourceFactory: (_) => createAnatomySpySource(catalog),
+          ),
+        );
+        await settleFrames(tester);
+
+        await tester.tap(find.text('Muscle Map'));
+        await settleFrames(tester);
+
+        // Full Body preset active initially; slider hidden until a muscle is selected.
+        expect(
+          tester
+              .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Full Body'))
+              .selected,
+          isTrue,
+        );
+        expect(find.byKey(const Key('muscle_intensity_slider')), findsNothing);
+
+        // Switch to Push preset -> updates worked muscle chips and clears selection.
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Push'));
+        await tester.pump();
+        expect(find.widgetWithText(ChoiceChip, 'Chest 100%'), findsOneWidget);
+        expect(find.widgetWithText(ChoiceChip, 'Quads 80%'), findsNothing);
+
+        // Select Chest -> slider appears at 1.0 and updates activation live.
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Chest 100%'));
+        await tester.pump();
+        final sliderFinder = find.byKey(const Key('muscle_intensity_slider'));
+        expect(sliderFinder, findsOneWidget);
+        expect(tester.widget<Slider>(sliderFinder).value, closeTo(1.0, 1e-6));
+
+        tester.widget<Slider>(sliderFinder).onChanged?.call(0.5);
+        await tester.pump();
+        expect(find.text('Selected: Chest (50%)'), findsOneWidget);
+        expect(find.widgetWithText(ChoiceChip, 'Chest 50%'), findsOneWidget);
+
+        // Clear preset removes all active muscle chips.
+        final clearChip = find.widgetWithText(ChoiceChip, 'Clear');
+        await tester.ensureVisible(clearChip);
+        await tester.pump();
+        await tester.tap(clearChip);
+        await tester.pump();
+        expect(find.widgetWithText(ChoiceChip, 'Chest 50%'), findsNothing);
+        expect(find.byKey(const Key('muscle_intensity_slider')), findsNothing);
+      },
+    );
   });
 }
